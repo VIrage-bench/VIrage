@@ -1,0 +1,10 @@
+[project]
+name = "virage-bench"
+version = "0.1.0"
+description = "Reproducible benchmark runner for a recent, widely known retail game on Windows"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
