@@ -1,6 +1,6 @@
 # VIrage reference: the session everyone runs as a common baseline.
-# One game launch plays five zones in order. Each zone flies 300 m at 5 m/s
-# (60 s): its first half at 12:00, its second half at 22:00, in sunny weather.
+# One game launch plays five zones in order. Each zone flies about 300 m at 5 m/s
+# (51–60 s): its first half at 12:00, its second half at 22:00, in sunny weather.
 # Settings under [override] apply to every included pass.
 
 [override]

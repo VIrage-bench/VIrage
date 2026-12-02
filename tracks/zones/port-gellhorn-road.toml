@@ -1,10 +1,11 @@
-# Port Gellhorn road: 300 m straight, scouted in game on 2026-12-02. The ground drops
-# about 15 m along the way, so the route descends from 12 m above the start's ground
-# to 12 m above the arrival's (flying level would reach 28.6 m, next to the 30 m limit).
+# Port Gellhorn road: 255 m straight, scouted in game on 2026-12-02. The ground drops
+# about 15 m along the way, so the route descends from 12 m above the start's ground.
+# It stops 45 m short of the arrival first chosen: something about 20 m high stands
+# under that last stretch and the flight passed 0.7 m above it (run 20261202T215018Z).
 [route]
 motion = "actor"
 start = [-6638.154, 4243.032, 35.35]
-end = [-6554.457, 3954.944, 19.81]
+end = [-6567.779, 4000.799, 22.43]
 step_ms = 50
 
 [[passes]]

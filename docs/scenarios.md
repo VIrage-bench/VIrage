@@ -8,7 +8,7 @@ conditions and one or more measured passes. Use `--track atlantic`,
 | --- | --- |
 | [Atlantic](../tracks/atlantic.toml) | Five-minute solo flyover at 22:00 |
 | [Atlantic day and night](../tracks/atlantic-day-night.toml) | The same route at 12:00 and 22:00, with the same weather |
-| [VIrage reference](../tracks/virage-reference.toml) | The common baseline: five zones from [`tracks/zones/`](../tracks/zones/) in one launch, 300 m at 5 m/s each (60 s), half at 12:00 and half at 22:00 |
+| [VIrage reference](../tracks/virage-reference.toml) | The common baseline: five zones from [`tracks/zones/`](../tracks/zones/) in one launch, about 300 m at 5 m/s each (51–60 s), half at 12:00 and half at 22:00 |
 
 The game launches once per run and plays every pass in order. Before each
 pass the character moves to that pass's start, then the pass applies its own
