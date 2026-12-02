@@ -1,0 +1,24 @@
+# VIrage reference: the session everyone runs as a common baseline.
+# One game launch plays five zones in order. Each zone flies 300 m at 5 m/s
+# (60 s): its first half at 12:00, its second half at 22:00, in sunny weather.
+# Settings under [override] apply to every included pass.
+
+[override]
+# The game cuts to its idle camera after ~80 s without player input; moving
+# between zones counts as none. Tap the camera stick every 25 s all session long.
+camera_nudge_s = 25
+
+[[include]]
+track = "zones/abismo-key-road"
+
+[[include]]
+track = "zones/vice-city-downtown-1"
+
+[[include]]
+track = "zones/atlantic-coast"
+
+[[include]]
+track = "zones/port-gellhorn-road"
+
+[[include]]
+track = "zones/emerald-spring"

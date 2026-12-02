@@ -1,15 +1,19 @@
 """Build ScriptHook VI from a pinned upstream revision for the local recorder."""
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-REVISION = "505c54aa90cecba32b4bcf3b325e5c89a20ca0d6"
+# Temporarily use the fork until https://github.com/modpapi/scripthook-vi/pull/15
+# is merged. Then switch back to upstream and pin a revision that includes it.
+SCRIPTHOOK_REPOSITORY = "https://github.com/enzofrnt/scripthook-vi.git"
+REVISION = "ddba9c075e17ca509a1943673c0de763bdc83fae"
 HOST_START = "return shvi::Start(shvi::HostInfoFromTitle(static_cast<HMODULE>(i->image_base), i->exe_path), true);"
 HOST_WITH_ROOT = r"""auto host = shvi::HostInfoFromTitle(static_cast<HMODULE>(i->image_base), i->exe_path);
             wchar_t root[32768];
@@ -18,17 +22,45 @@ HOST_WITH_ROOT = r"""auto host = shvi::HostInfoFromTitle(static_cast<HMODULE>(i-
             if (length) host.exeDir.assign(root, length);
             return shvi::Start(std::move(host), true);"""
 SCENARIO_NATIVES = (
-    "PLAYER_PED_ID", "GET_ENTITY_COORDS", "IS_SCREEN_FADED_IN", "SET_CLOCK_TIME",
-    "IS_GAMEPLAY_CAM_RENDERING", "IS_PLAYER_PLAYING", "GET_GAMEPLAY_CAM_ROT", "GET_CLOCK_HOURS",
-    "GET_FINAL_RENDERED_CAM_COORD", "FREEZE_ENTITY_POSITION", "SET_ENTITY_COORDS",
-    "SET_WEATHER_TYPE", "GET_NEXT_WEATHER_TYPE_HASH_NAME",
-    "SET_ENTITY_COORDS_NO_OFFSET", "IS_PED_IN_ANY_VEHICLE",
-    "SET_ENTITY_COLLISION", "GET_ENTITY_COLLISION_DISABLED",
-    "START_PLAYER_TELEPORT", "GET_PLAYER_INDEX", "GET_ENTITY_HEADING",
-    "TASK_FLY_TO_COORD", "SET_PED_GRAVITY", "SET_ENTITY_HAS_GRAVITY",
+    "PLAYER_PED_ID",
+    "GET_ENTITY_COORDS",
+    "IS_SCREEN_FADED_IN",
+    "SET_CLOCK_TIME",
+    "IS_GAMEPLAY_CAM_RENDERING",
+    "IS_PLAYER_PLAYING",
+    "GET_GAMEPLAY_CAM_ROT",
+    "GET_CLOCK_HOURS",
+    "GET_FINAL_RENDERED_CAM_COORD",
+    "FREEZE_ENTITY_POSITION",
+    "SET_ENTITY_COORDS",
+    "SET_WEATHER_TYPE",
+    "GET_NEXT_WEATHER_TYPE_HASH_NAME",
+    "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME",
+    "SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+    "SET_ENTITY_COORDS_NO_OFFSET",
+    "IS_PED_IN_ANY_VEHICLE",
+    "SET_ENTITY_COLLISION",
+    "GET_ENTITY_COLLISION_DISABLED",
+    "START_PLAYER_TELEPORT",
+    "GET_PLAYER_INDEX",
+    "GET_ENTITY_HEADING",
+    "TASK_FLY_TO_COORD",
+    "SET_PED_GRAVITY",
+    "SET_ENTITY_HAS_GRAVITY",
+    # Actor flight: face the route and steer the camera along it.
+    "SET_ENTITY_ROTATION",
+    "SET_ENTITY_HEADING",
+    "SET_CONTROL_VALUE_NEXT_FRAME",
+    "GET_FINAL_RENDERED_CAM_ROT",
 )
-AIRCRAFT_NATIVES = ("GET_ENTITY_MODEL", "SET_PED_INTO_VEHICLE", "SET_VEHICLE_ENGINE_ON",
-                    "IS_PED_IN_VEHICLE", "SET_ENTITY_VELOCITY", "GET_ENTITY_HEIGHT_ABOVE_GROUND")
+AIRCRAFT_NATIVES = (
+    "GET_ENTITY_MODEL",
+    "SET_PED_INTO_VEHICLE",
+    "SET_VEHICLE_ENGINE_ON",
+    "IS_PED_IN_VEHICLE",
+    "SET_ENTITY_VELOCITY",
+    "GET_ENTITY_HEIGHT_ABOVE_GROUND",
+)
 PRESENT_ENTRY = "void OnPresent(IDXGISwapChain* sc, ID3D12CommandQueue* lastDirect) {"
 
 
@@ -53,12 +85,24 @@ def find_cmake(explicit):
         vswhere = Path(program_files) / "Microsoft Visual Studio/Installer/vswhere.exe"
         if vswhere.is_file():
             installations = subprocess.check_output(
-                [vswhere, "-products", "*", "-version", "[17.0,18.0)",
-                 "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                 "-property", "installationPath"], text=True,
+                [
+                    vswhere,
+                    "-products",
+                    "*",
+                    "-version",
+                    "[17.0,18.0)",
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ],
+                text=True,
             ).splitlines()
             for installation in installations:
-                cmake = Path(installation) / "Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
+                cmake = (
+                    Path(installation)
+                    / "Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
+                )
                 if cmake.is_file():
                     return str(cmake)
     raise ValueError("Install CMake or pass its executable path with --cmake")
@@ -67,21 +111,40 @@ def find_cmake(explicit):
 def prepare(root, cmake):
     root.mkdir(parents=True, exist_ok=True)
     probe = (ROOT / "present-probe.inc").read_text(encoding="utf-8")
-    scenarios = ("benchmark_lighting", "benchmark_flyover", "benchmark_aircraft")
-    sources = {name: (ROOT / "plugins" / name).with_suffix(".cpp").read_text(encoding="utf-8")
-               for name in scenarios}
-    headers = {name: (ROOT / "plugins" / name).read_text(encoding="utf-8")
-               for name in ("benchmark_scene.hpp", "benchmark_route.hpp")}
+    scenarios = ("benchmark_lighting", "benchmark_flyover", "benchmark_aircraft", "route_scout")
+    sources = {
+        name: (ROOT / "plugins" / name).with_suffix(".cpp").read_text(encoding="utf-8")
+        for name in scenarios
+    }
+    headers = {
+        name: (ROOT / "plugins" / name).read_text(encoding="utf-8")
+        for name in ("benchmark_scene.hpp", "benchmark_route.hpp")
+    }
     natives = SCENARIO_NATIVES + AIRCRAFT_NATIVES
-    inputs = HOST_WITH_ROOT + probe + "".join(headers.values()) + "".join(sources.values()) + repr(natives)
+    inputs = (
+        HOST_WITH_ROOT
+        + probe
+        + "".join(headers.values())
+        + "".join(sources.values())
+        + repr(natives)
+    )
     patch_id = hashlib.sha256(inputs.encode()).hexdigest()
     revision = f"{REVISION}\n{patch_id}\n"
     bundle = root / "shvi"
     marker = bundle / "revision.txt"
-    if (marker.is_file() and marker.read_text(encoding="utf-8") == revision
-            and all((bundle / item).is_file() for item in
-                    ("shvi_core.dll", "plugins/hello_engine.asi", "natives/1794606036.json",
-                     *(f"scenarios/{name}.asi" for name in scenarios)))):
+    if (
+        marker.is_file()
+        and marker.read_text(encoding="utf-8") == revision
+        and all(
+            (bundle / item).is_file()
+            for item in (
+                "shvi_core.dll",
+                "plugins/hello_engine.asi",
+                "natives/1794606036.json",
+                *(f"scenarios/{name}.asi" for name in scenarios),
+            )
+        )
+    ):
         print(f"ScriptHook VI: {bundle}")
         return
 
@@ -92,24 +155,59 @@ def prepare(root, cmake):
         project = Path(temp) / "source"
         build = Path(temp) / "build"
         subprocess.run(["git", "init", "--quiet", project], check=True)
-        subprocess.run(["git", "-C", project, "fetch", "--depth", "1",
-                        "https://github.com/modpapi/scripthook-vi.git", REVISION], check=True)
-        subprocess.run(["git", "-C", project, "checkout", "--quiet", "--detach", "FETCH_HEAD"], check=True)
-        verified = subprocess.check_output(["git", "-C", project, "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                project,
+                "fetch",
+                "--depth",
+                "1",
+                SCRIPTHOOK_REPOSITORY,
+                REVISION,
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", project, "checkout", "--quiet", "--detach", "FETCH_HEAD"], check=True
+        )
+        verified = subprocess.check_output(
+            ["git", "-C", project, "rev-parse", "HEAD"], text=True
+        ).strip()
         if verified != REVISION:
             raise ValueError(f"Unexpected ScriptHook revision: {verified}")
         replace_once(project / "src/core/core_main.cpp", HOST_START, HOST_WITH_ROOT)
-        replace_once(project / "src/core/overlay_d3d12.cpp", PRESENT_ENTRY,
-                     f"{probe}\n{PRESENT_ENTRY}\n    if (BenchmarkPresent(sc)) return;")
+        replace_once(
+            project / "src/core/overlay_d3d12.cpp",
+            PRESENT_ENTRY,
+            f"{probe}\n{PRESENT_ENTRY}\n    if (BenchmarkPresent(sc)) return;",
+        )
         for name, header in headers.items():
             (project / name).write_text(header, encoding="utf-8")
         with (project / "CMakeLists.txt").open("a", encoding="utf-8") as cmake_file:
             for name, source in sources.items():
                 (project / f"{name}.cpp").write_text(source, encoding="utf-8")
                 cmake_file.write(f"\nshvi_add_mod({name} SOURCES {name}.cpp NO_INSTALL)\n")
-        subprocess.run([cmake, "-S", project, "-B", build, "-G", "Visual Studio 17 2022", "-A", "x64"], check=True)
-        subprocess.run([cmake, "--build", build, "--config", "Release", "--parallel", "4",
-                        "--target", "shvi_core", "hello_engine", *scenarios], check=True)
+        subprocess.run(
+            [cmake, "-S", project, "-B", build, "-G", "Visual Studio 17 2022", "-A", "x64"],
+            check=True,
+        )
+        subprocess.run(
+            [
+                cmake,
+                "--build",
+                build,
+                "--config",
+                "Release",
+                "--parallel",
+                "4",
+                "--target",
+                "shvi_core",
+                "hello_engine",
+                *scenarios,
+            ],
+            check=True,
+        )
         marker.unlink(missing_ok=True)
         for target, destination in (
             ("shvi_core.dll", "shvi_core.dll"),
@@ -126,7 +224,9 @@ def prepare(root, cmake):
         if len(crossmaps) != 1:
             raise ValueError(f"Expected one Xbox 1.0.2.1 crossmap, found {len(crossmaps)}")
         base = json.loads(crossmaps[0].read_text(encoding="utf-8"))
-        extended = json.loads((project / "nativedb/db/1794606036/native_table_full.json").read_text(encoding="utf-8"))
+        extended = json.loads(
+            (project / "nativedb/db/1794606036/native_table_full.json").read_text(encoding="utf-8")
+        )
         for name in natives:
             if name not in base["natives"]:
                 base["natives"][name] = extended["natives"][name]

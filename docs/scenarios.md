@@ -1,80 +1,159 @@
-# In-game scenarios
+# Benchmark tracks
 
-These scenarios use the [Victory and ScriptHook adapter](usage.md#record-with-victory).
+A track is a TOML file that specifies a world-space route, its starting
+conditions and one or more measured passes. Use `--track atlantic`,
+`--track atlantic-day-night` or `--track path/to/my-track.toml`.
 
-## Lighting
+| Built-in track | Passes |
+| --- | --- |
+| [Atlantic](../tracks/atlantic.toml) | Five-minute solo flyover at 22:00 |
+| [Atlantic day and night](../tracks/atlantic-day-night.toml) | The same route at 12:00 and 22:00, with the same weather |
+| [VIrage reference](../tracks/virage-reference.toml) | The common baseline: five zones from [`tracks/zones/`](../tracks/zones/) in one launch, 300 m at 5 m/s each (60 s), half at 12:00 and half at 22:00 |
 
-Victory sends Enter ten seconds after input initialization. ScriptHook waits for player and camera readiness, sets noon and warms up for eight seconds. By default the scenario measures 30 seconds at noon and 30 seconds at 22:00, including the night transition. It checks the clock, position and camera angle at phase boundaries.
+The game launches once per run and plays every pass in order. Before each
+pass the character moves to that pass's start, then the pass applies its own
+hour, weather, density and route. With `--save`, the run starts from a fresh
+copy of the reference save, and only the first pass's `[start_state]` is
+checked, because the save loads once. There is no retry: if the game crashes
+or a check fails, the pass in progress fails and the run stops there. Passes
+that finished before keep their results.
 
-~~~powershell
-uv run --locked python record.py --launcher victory --executable 'D:\Victory\victory.exe' --game 'D:\Game\game_scarlett_master.exe' --save "$env:LOCALAPPDATA\victory\data\7952987A\saves" --scenario lighting
+## Route
+
+~~~toml
+[route]
+motion = "actor"
+start = [1876, 1611, 13]
+waypoints = [[1874, 1549, 13.94], [1871, 1470, 13.94]]
+end = [1874, 1125, 13.94]
+step_ms = 500
+
+[start_state]
+position = [2010.0856, 1596.4576, 25.2467]
+radius_m = 25
 ~~~
 
-Use `--anchor X Y Z` to validate the loaded player position. By default it must be within two metres. The surrounding game world continues running. The report summarizes phases separately. Frametime intervals crossing a phase transition are excluded from per-phase statistics.
+`start`, `waypoints` and `end` are ordered world coordinates `[x, y, z]`.
+Set Z for the intended route altitude. Supply up to 14 intermediate points.
+`actor` uses the native solo flight task. `position` and `smooth` move
+the character through scripted coordinates. Set `step_ms` to 50–1000 ms in
+actor mode or 100–1000 ms in position and smooth modes. Smooth also accepts
+0 for updates on every ScriptHook tick. These modes position the character
+directly. The flight task checks ground clearance, trajectory and camera.
 
-## Solo player flyover
+## Passes
 
-`--flight-motion actor` launches the playable character into a low-altitude flight without a vehicle. The game loads the departure area and ScriptHook adjusts the target and speed of `TASK_FLY_TO_COORD` from the observed position. The scenario disables gravity and collision for the player during flight. It records roughly one sample per second in `flight-actor.csv` and checks that the player is out of vehicles, 3 to 30 m above ground and within 4 m of the route. Checkpoints require an error of no more than 2 m.
+~~~toml
+[[passes]]
+name = "day"
+seconds = 300
+hour = 12
+weather = "sunny"
+pedestrian_density = 0.6
+vehicle_density = 0.8
 
-The built-in [Atlantic track](../tracks/atlantic.toml) follows Atlantic Avenue
-from Washington Beach toward Ocean Beach for 300 seconds. Select it with
-`--track atlantic`. It selects the Victory launcher unless you specify one.
-Use a compatible local reference save or prepare the same starting state.
-The track sets an anchor and rejects a run if the player starts outside its
-tolerance.
-
-~~~powershell
-uv run --locked python record.py --track atlantic --executable 'D:\Victory\victory.exe' `
-    --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
+[[passes]]
+name = "night"
+seconds = 300
+hour = 22
+weather = "sunny"
+weather_after_half = "fog"
 ~~~
 
-Track files live under `tracks/`. They keep the route, timing, motion mode
-and starting conditions with the runner. Explicit command-line settings
-override the track defaults. Repeating `--flight-via` on the command line
-replaces the full waypoint list. The run report records the selected track
-name, its source file hash and the effective settings.
+Repeat `[[passes]]` in execution order. Each pass has a unique name.
+Set `seconds` to choose a duration, or set `speed_mps` to request an
+average speed in metres per second. For example, `speed_mps = 2.0` on a
+486 m route gives a 243-second pass. VIrage divides the distance between the
+configured points by the requested speed and rounds to whole seconds. A pass
+must last between 8 and 3600 seconds. The report stores the requested speed and
+the nominal average after rounding. Check the position telemetry for actual speed.
 
-## Buzzard flyover
+Choose `sunny`, `overcast` or `fog`. Use `hour_after_half` and
+`weather_after_half` to change conditions at the midpoint. Set `trace = true`
+for movement tracing and a hang dump if presentation stalls.
 
-`--flight-motion aircraft` boards a Buzzard and controls its velocity. Choose a clear departure area near the save. Takeoff is outside capture. The scenario checks altitude, boarding and camera tracking. Measurements are in `shvi/shvi.log`.
+Without player input, the game cuts to its cinematic idle camera after about
+76–86 seconds; the actor flight and the moves between passes count as no
+input. Set `camera_nudge_s = 25` (5–600) to tap the right stick left then
+right for 0.15 s each every that many seconds, from the moment the save is
+loaded until the run ends, flights and moves between passes alike. When
+passes set different intervals, the shortest one applies. The taps go through
+Victory's emulated pad (`VICTORY_KEYS_FILE`), so the game counts them as
+player input. The camera may settle a few degrees from where it started. The
+report records the interval as `scenario.camera_nudge_s`.
 
-~~~powershell
-uv run --locked python record.py --launcher victory --executable 'D:\Victory\victory.exe' `
-    --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves' `
-    --scenario flyover --flight-motion aircraft --seconds 300 `
-    --anchor 2010.0856 1596.4576 25.2467 --anchor-radius 25 `
-    --flight-start 1876 1611 8 --flight-via 1874 1549 15 `
-    --flight-via 1871 1470 15 --flight-via 1872 1355 15 `
-    --flight-via 1873 1250 15 --flight-end 1874 1125 15
+The optional density settings request spawn multipliers between 0 and 1.
+ScriptHook applies them on scenario ticks. The requested values do not guarantee
+a particular number of entities. The runner records observed counts at
+checkpoints. Density has compile-time coverage and still needs in-game validation.
+
+## Author a zone by playing
+
+`plugins/route_scout.cpp` helps place a route in the game. Load it in a
+ScriptHook session together with a trainer, play to the start of a zone and
+press **F9** to mark the player's position (`marks.jsonl`, a beep confirms).
+`status.json` always holds the player's position, heading, height above
+ground and camera direction. Lines appended to `commands.txt` place the
+player: `hover X Y Z HEADING` holds them in the air there, facing the
+heading, to see what a flight at that height shows; `tp X Y Z` puts them back
+on the ground; `free` lets go; `time HOUR` and `weather NAME` change the
+scene. The files live in `BENCHMARK_SCOUT_DIR`.
+
+The reference zones were made this way: start marked on the ground, the
+route 12 m above it, the arrival 300 m ahead along the camera's direction,
+both checked in the air. Where the ground drops, the route descends so that
+it stays about 12 m above the ground at both ends; the actor flight stops the
+run outside 3–30 m above ground.
+
+## Tracks made of tracks
+
+A track can list other tracks instead of describing a route. The included
+passes run in order in the same game launch.
+[VIrage reference](../tracks/virage-reference.toml) is built this way: run it
+with `--track virage-reference` to produce the common baseline.
+
+~~~toml
+[override]
+camera_nudge_s = 25
+vehicle_density = 0.8
+
+[environment]
+VICTORY_WINDOW_MAX = "1"
+
+[[include]]
+track = "atlantic-day-night"
+passes = ["day", "night"]
+
+[[include]]
+track = "zones/downtown-high"
 ~~~
 
-## Movement and diagnostics
+- `track` is a path relative to the including file, without `.toml`.
+- `passes` picks some passes of that track. Leave it out to include them all.
+- An included track can include others in turn. A track that includes itself,
+  or the same pass twice, is rejected.
+- `[override]` imposes `camera_nudge_s`, `pedestrian_density`,
+  `vehicle_density` or `trace` on every included pass. When tracks are nested,
+  the outermost one wins.
+- `[environment]` adds variables to every included pass and wins over theirs.
+  Since all passes share one launch, the included tracks must end up with the
+  same variables.
+- A pass that sets no weather keeps the weather the previous pass left. Set
+  `weather` on every pass of a reference track.
 
-The default position mode starts near the Key Lento intersection, sets 22:00 and waits eight seconds. Its default 30-second path moves about 45 m at roughly Z = 9, with updates every 400 ms. Use `--launch-enter-retry` for a second startup Enter. Use `--flight-stationary` for a diagnostic stationary run under `runs/diagnostics`. Use `--flight-from-spawn` with `--anchor` to start from the loaded position.
+`run.json` records the top track's name and a fingerprint of the whole tree
+(`track.sha256`). Each entry of `passes` records the included track that
+supplied it (`part`) and that file's own hash (`part_sha256`).
 
-`--flight-input START-END:KEY` repeats timed Victory inputs within the capture. Use W/A/S/D for movement and I/J/K/L for camera direction. The runner checks movement at each quarter and writes a position sample to `flight-path.csv` about once per second. An explicit `--flight-start` places the player before the input sequence.
+## Port environment
 
-~~~powershell
-$keys = 'WAASDDWWSSAD'
-$route = for ($start = 0; $start -lt 300; $start += 8) {
-    '--flight-input'
-    $end = [Math]::Min(300, $start + 8)
-    $key = $keys[([int]($start / 8) % $keys.Length)]
-    "$start-${end}:$key"
-}
-uv run --locked python record.py --launcher victory --executable 'D:\Victory\victory.exe' `
-    --game 'D:\Game\game_scarlett_master.exe' `
-    --save "$env:LOCALAPPDATA\victory\data\7952987A\saves" `
-    --scenario flyover --seconds 300 --anchor -2352.7126 -5522.3672 7.0180 `
-    --anchor-radius 15 --flight-start -2290.88 -5558.72 9 @route
+Add an optional `[environment]` table with string values.
+
+~~~toml
+[environment]
+VICTORY_WINDOW_MAX = "1"
 ~~~
 
-The route coordinates use [the community map](https://api.github.com/repositories/1466270697) by fbritoferreira ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
-
-~~~powershell
-uv run --locked python record.py --launcher victory --executable 'D:\Victory\victory.exe' --game 'D:\Game\game_scarlett_master.exe' --save "$env:LOCALAPPDATA\victory\data\7952987A\saves" --scenario flyover
-~~~
-
-Set start and end with `--flight-start` and `--flight-end`. Repeat `--flight-via` in route order. Duration controls target speed. The solo actor follows a distance-based schedule. The position modes allocate equal time per leg. `smooth` interpolates turns and updates every 250 ms by default. Set `--flight-step-ms 0` for every-tick updates in smooth mode. `--anchor-radius` sets the allowed startup deviation.
-
-Use `--flight-hour` and `--flight-hour-after-half` to control the clock. `--flight-weather` and `--flight-weather-after-half` accept `sunny`, `overcast` or `fog`. Position modes check the player and camera at 25%, 50%, 75% and 100%. The report includes observed game state and nearby population counts when available. A count of −1 means unavailable or truncated. The runner stops capture after twelve seconds without a frame. See [freeze diagnostics](development.md#diagnose-a-flyover-freeze).
+The variables apply only to the port processes for that track. VIrage reserves
+the variables it manages for game paths, input, ScriptHook and measurement.
+The report lists the explicitly set variable names.

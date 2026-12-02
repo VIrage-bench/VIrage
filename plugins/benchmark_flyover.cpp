@@ -1,13 +1,16 @@
 #include "benchmark_route.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <numbers>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace {
 
 constexpr float position_tolerance = 2.0f;
-constexpr float actor_route_tolerance = 4.0f;
+constexpr float actor_route_tolerance = 6.0f;
 constexpr float camera_tolerance = 40.0f;
 const char* required_natives[] = {
     "PLAYER_PED_ID", "GET_ENTITY_COORDS", "IS_SCREEN_FADED_IN", "SET_CLOCK_TIME",
@@ -19,9 +22,36 @@ const char* smooth_natives[] = {"SET_ENTITY_COORDS_NO_OFFSET"};
 const char* actor_natives[] = {"GET_ENTITY_HEIGHT_ABOVE_GROUND", "IS_PED_IN_ANY_VEHICLE",
     "SET_ENTITY_COLLISION", "GET_ENTITY_COLLISION_DISABLED",
     "START_PLAYER_TELEPORT", "GET_PLAYER_INDEX", "GET_ENTITY_HEADING",
-    "TASK_FLY_TO_COORD", "SET_PED_GRAVITY", "SET_ENTITY_HAS_GRAVITY"};
+    "SET_ENTITY_COORDS_NO_OFFSET", "SET_ENTITY_ROTATION", "SET_ENTITY_VELOCITY", "SET_PED_GRAVITY",
+    "SET_ENTITY_HAS_GRAVITY", "SET_ENTITY_HEADING", "SET_CONTROL_VALUE_NEXT_FRAME",
+    "GET_FINAL_RENDERED_CAM_ROT"};
 
 using namespace benchmark_route;
+
+// Actor flight moves the character after the engine's physics jobs. Called from
+// a physics job, SET_ENTITY_COORDS_NO_OFFSET can wait on a semaphore that only
+// that same job releases, and the game freezes. The script thread asks for a
+// move; ScriptHook's post-physics callback performs it, at the route position
+// for that moment.
+enum class MoveState { Idle, Requested, Executing, Done };
+std::atomic<MoveState> move_state{MoveState::Idle};
+shvi_entity_ref deferred_ped{};
+N::Vec3 deferred_point{};
+N::Vec3 (*deferred_route_position)(const void*){};
+const void* deferred_route_context{};
+long long deferred_begin{}, deferred_end{};
+DWORD deferred_thread{};
+
+void apply_after_physics() {
+    auto expected = MoveState::Requested;
+    if (!move_state.compare_exchange_strong(expected, MoveState::Executing)) return;
+    deferred_point = deferred_route_position(deferred_route_context);
+    deferred_thread = GetCurrentThreadId();
+    deferred_begin = ticks();
+    N::ENTITY::SET_ENTITY_COORDS_NO_OFFSET(deferred_ped, deferred_point, true, true, true, -1.0f);
+    deferred_end = ticks();
+    move_state.store(MoveState::Done, std::memory_order_release);
+}
 
 void move_player(shvi_entity_ref ped, N::Vec3 position, bool smooth) {
     if (smooth) {
@@ -122,12 +152,40 @@ void set_weather(std::uint32_t weather) {
     N::MISC::SET_WEATHER_TYPE(weather, true, true, false, 0.0f, false, true);
 }
 
-void run_flyover(void*) {
-    const auto file = scenario_file();
-    if (!file) return;
-    const Events events(file.get());
-    if (!check_natives(events, required_natives)) return;
 
+// A session runs several passes in one game. The runner gives pass i its
+// settings as BENCHMARK_P<i>_<NAME>; before the pass they become BENCHMARK_<NAME>,
+// the names the rest of this file reads. A setting pass i lacks is removed, so
+// nothing carries over from the pass before.
+unsigned current_pass = 1;
+
+constexpr const char* pass_settings[] = {
+    "SCENARIO_SECONDS", "FLIGHT_START", "FLIGHT_END", "FLIGHT_VIA", "FLIGHT_TRACE",
+    "FLIGHT_STATIONARY", "FLIGHT_FROM_SPAWN", "FLIGHT_INPUT", "FLIGHT_INPUT_REPOSITION",
+    "FLIGHT_SMOOTH", "FLIGHT_ACTOR", "FLIGHT_HOUR", "FLIGHT_HOUR_AFTER_HALF", "FLIGHT_WEATHER",
+    "FLIGHT_WEATHER_AFTER_HALF", "FLIGHT_STEP_MS", "FLIGHT_PEDESTRIAN_DENSITY",
+    "FLIGHT_VEHICLE_DENSITY",
+};
+
+bool use_pass_settings(unsigned index) {
+    const auto prefix = "BENCHMARK_P" + std::to_string(index) + "_";
+    for (const auto* name : pass_settings) {
+        char value[4096]{};
+        const auto length = GetEnvironmentVariableA((prefix + name).c_str(), value, sizeof(value));
+        if (length >= sizeof(value)) return false;
+        const auto target = std::string("BENCHMARK_") + name;
+        SetEnvironmentVariableA(target.c_str(), length ? value : nullptr);
+    }
+    current_pass = index;
+    return true;
+}
+
+// Per-pass telemetry files: p<pass>-<name>.
+std::string pass_file(const char* name) {
+    return "p" + std::to_string(current_pass) + "-" + name;
+}
+
+bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool first) {
     const auto seconds = scenario_duration();
     const auto hour = scenario_setting("BENCHMARK_FLIGHT_HOUR", 24);
     const auto hour_after_half = scenario_setting("BENCHMARK_FLIGHT_HOUR_AFTER_HALF", hour);
@@ -142,28 +200,43 @@ void run_flyover(void*) {
     const bool input_reposition = input_route && scenario_setting("BENCHMARK_FLIGHT_INPUT_REPOSITION", 0) == 1;
     const bool observe_only = stationary || input_route;
     N::Vec3 start{}, finish{};
-    const bool valid_step = (smooth && step_ms == 0) || (step_ms >= 100 && step_ms <= 1000);
+    const auto minimum_step_ms = actor ? 50u : 100u;
+    const bool valid_step = (smooth && step_ms == 0) || (step_ms >= minimum_step_ms && step_ms <= 1000);
     if (seconds < 8 || seconds > 3600 || hour > 23 || hour_after_half > 23 || !valid_step
         || !route_point("BENCHMARK_FLIGHT_START", start)
         || !route_point("BENCHMARK_FLIGHT_END", finish)) {
         events.emit("error", "invalid_flight_route");
-        return;
+        return false;
     }
     std::vector<N::Vec3> points{start};
     if (!read_waypoints(points)) {
         events.emit("error", "invalid_flight_waypoint");
-        return;
+        return false;
     }
     points.push_back(finish);
     for (std::size_t index = 1; index < points.size(); ++index) {
         if (distance(points[index - 1], points[index]) <= position_tolerance) {
             events.emit("error", "invalid_flight_route");
-            return;
+            return false;
         }
     }
-    if ((weather || weather_after_half) && !check_natives(events, weather_natives)) return;
-    if (smooth && !actor && !check_natives(events, smooth_natives)) return;
-    if (actor && !check_natives(events, actor_natives)) return;
+    if ((weather || weather_after_half) && !check_natives(events, weather_natives)) return false;
+    if (smooth && !actor && !check_natives(events, smooth_natives)) return false;
+    if (actor && !check_natives(events, actor_natives)) return false;
+    constexpr unsigned long unset_density = 1001;
+    const auto pedestrians = scenario_setting("BENCHMARK_FLIGHT_PEDESTRIAN_DENSITY", unset_density);
+    const auto vehicles = scenario_setting("BENCHMARK_FLIGHT_VEHICLE_DENSITY", unset_density);
+    const char* pedestrian_native[] = {"SET_PED_DENSITY_MULTIPLIER_THIS_FRAME"};
+    const char* vehicle_native[] = {"SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME"};
+    if (pedestrians != unset_density && !check_natives(events, pedestrian_native)) return false;
+    if (vehicles != unset_density && !check_natives(events, vehicle_native)) return false;
+    const auto next_tick = [&] {
+        if (pedestrians < unset_density)
+            N::PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(pedestrians / 1000.0f);
+        if (vehicles < unset_density)
+            N::VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(vehicles / 1000.0f);
+        shvi::wait(0);
+    };
     std::vector<std::pair<float, double>> distance_samples;
     const auto flight_position = [&](double fraction) {
         if (actor) {
@@ -179,18 +252,13 @@ void run_flyover(void*) {
         return route_position(points, fraction, smooth);
     };
     const auto weather_readback = [&]() { return weather ? N::MISC::GET_NEXT_WEATHER_TYPE_HASH_NAME() : 0; };
-    const auto anchor = wait_for_player(events);
-    if (!usable(anchor)) return;
-
-    const auto ped = N::PLAYER::PLAYER_PED_ID();
-    if (!(ped.lo || ped.hi)) {
-        events.emit("error", "player_unavailable");
-        return;
-    }
     N::CLOCK::SET_CLOCK_TIME(static_cast<int>(hour), 0, 0, false);
-    shvi::wait(0);
-    const auto reference_population = nearby_population(anchor, ped);
-    events.emit("anchor", "player", anchor, 0, N::CLOCK::GET_CLOCK_HOURS(), &reference_population);
+    next_tick();
+    if (first) {
+        const auto reference_population = nearby_population(anchor, ped);
+        events.emit("anchor", "player", anchor, 0, N::CLOCK::GET_CLOCK_HOURS(), &reference_population);
+    }
+    events.emit("pass", std::to_string(current_pass).c_str(), anchor);
     if (weather) set_weather(weather);
     std::optional<FrozenPlayer> frozen;
     if (!observe_only && !actor) frozen.emplace(ped);
@@ -208,7 +276,7 @@ void run_flyover(void*) {
             const auto teleport = ticks();
             double ready_since = -1;
             while (events.since(teleport) < 20) {
-                shvi::wait(0);
+                next_tick();
                 const auto elapsed = events.since(teleport);
                 if (distance(player_position(), start) > position_tolerance || !can_move_player(ped)) {
                     ready_since = -1;
@@ -226,47 +294,23 @@ void run_flyover(void*) {
         if (!from_spawn && (distance(player_position(), start) > position_tolerance
             || !can_move_player(ped))) {
             events.emit("error", "actor_start_teleport_unverified", player_position());
-            return;
+            return false;
         }
     }
     const auto warmup = events.emit("phase", "warmup", from_spawn ? anchor : start);
-    while (events.since(warmup) < (actor ? 14 : 8)) shvi::wait(0);
+    while (events.since(warmup) < (actor ? 14 : 8)) next_tick();
 
     N::Vec3 actual{};
     const auto departure = player_position();
     if (input_reposition && std::hypot(departure.x - start.x, departure.y - start.y) > position_tolerance) {
         events.emit("error", "input_route_departure_mismatch", departure);
-        return;
+        return false;
     }
-    if (!check_position(events, ped, input_reposition ? departure : start, actual)) return;
-    if (actor && !frozen->disable_collision()) {
-        events.emit("error", "actor_collision_disable_failed", actual);
-        return;
-    }
-    if (actor) {
-        frozen->enable_actor_motion();
-        const auto departure = actual;
-        const auto delta = distance(departure, points[1]);
-        const auto lead = interpolate(departure, points[1], std::min(1.0, 12.0 / delta));
-        const auto starting = ticks();
-        double next_attempt = 0;
-        while (distance(actual, departure) < 0.6f && events.since(starting) < 12.0) {
-            const auto elapsed = events.since(starting);
-            if (elapsed >= next_attempt) {
-                N::TASK::TASK_FLY_TO_COORD(ped, 2.0f, lead, false, false);
-                next_attempt = elapsed + 1.0;
-            }
-            shvi::wait(0);
-            actual = player_position();
-        }
-        if (!usable(actual) || distance(actual, departure) < 0.6f || distance(actual, departure) > 2.0f) {
-            events.emit("error", "actor_flight_task_did_not_start", actual);
-            return;
-        }
-    }
+    if (!check_position(events, ped, input_reposition ? departure : start, actual)) return false;
+    if (actor) frozen->enable_actor_motion();
     if (from_spawn || actor) points.front() = actual;
     if (actor) {
-        distance_samples.emplace_back(0, 0);
+        distance_samples.emplace_back(0.0f, 0.0);
         const auto count = (points.size() - 1) * 16;
         auto previous = points.front();
         float length = 0;
@@ -278,27 +322,82 @@ void run_flyover(void*) {
             previous = current;
         }
     }
+    const auto heading_at = [&](double elapsed) {
+        const auto ahead = flight_position(std::min(1.0, (elapsed + 0.6) / seconds));
+        const auto behind = flight_position(std::max(0.0, (elapsed - 0.6) / seconds));
+        return std::atan2(behind.x - ahead.x, ahead.y - behind.y);
+    };
+    constexpr float rad_to_deg = 180.0f / std::numbers::pi_v<float>;
+    constexpr unsigned input_look_lr = 0xA987235F;
+    constexpr float camera_start_error = 8.0f;
+    constexpr float camera_stop_error = 4.0f;
+    bool camera_input_accepted = false;
+    bool camera_correcting = false;
+    // Turn the gameplay camera toward the route with the look stick, only when it
+    // is more than 8 degrees off, until it is within 4: no constant left-right hunting.
+    const auto steer_camera = [&](float heading, float strongest = 0.75f) {
+        const auto yaw = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2).z * rad_to_deg;
+        if (!std::isfinite(yaw)) return 180.0f;
+        const auto error = std::remainder(heading * rad_to_deg - yaw, 360.0f);
+        camera_correcting = std::abs(error) > (camera_correcting ? camera_stop_error : camera_start_error);
+        const auto input = camera_correcting ? std::clamp(-error / 45.0f, -strongest, strongest) : 0.0f;
+        camera_input_accepted = N::PAD::SET_CONTROL_VALUE_NEXT_FRAME(0, input_look_lr, input);
+        return std::abs(error);
+    };
+    const auto face_route = [&](float heading) {
+        N::ENTITY::SET_ENTITY_HEADING(ped, heading < 0 ? heading + 2 * std::numbers::pi_v<float> : heading);
+    };
+    if (actor) {
+        N::ENTITY::SET_ENTITY_ROTATION(ped, {0, 0, 0, 0}, 0, false);
+        const auto initial_heading = heading_at(0);
+        face_route(initial_heading);
+        const auto aligning = ticks();
+        // Before the flight the camera may start far off the route. At the game's
+        // frame rate the look input turns it slowly, so give it a full stick and time.
+        auto error = steer_camera(initial_heading, 1.0f);
+        while (error > camera_start_error && events.since(aligning) < 60.0) {
+            next_tick();
+            error = steer_camera(initial_heading, 1.0f);
+        }
+        if (error > camera_start_error) {
+            events.emit("error", "flight_camera_initial_alignment_failed", actual);
+            return false;
+        }
+    }
     const auto population = nearby_population(actual, ped);
     const auto observed_hour = N::CLOCK::GET_CLOCK_HOURS();
     if (observed_hour != static_cast<int>(hour)) {
         events.emit("error", "flight_clock_readback_mismatch", actual, 0, observed_hour);
-        return;
+        return false;
+    }
+    if (actor) {
+        using SetPostPhysics = void (*)(void (*)());
+        const auto core = GetModuleHandleW(L"shvi_core.dll");
+        const auto callback = reinterpret_cast<SetPostPhysics>(
+            core ? GetProcAddress(core, "shvi_benchmark_set_post_physics") : nullptr);
+        if (!callback) {
+            events.emit("error", "post_physics_callback_unavailable", actual);
+            return false;
+        }
+        callback(apply_after_physics);
     }
     const auto flight = events.emit("phase", "flight", actual, 0, observed_hour, &population, weather_readback());
+    const auto position_at_execution = [&] { return flight_position(events.since(flight) / seconds); };
     constexpr const char* names[] = {"quarter", "half", "three_quarters"};
     const double movement_interval = step_ms / 1000.0;
     double next_move = actor ? 0 : movement_interval;
     N::Vec3 last_sample = actual;
     float travelled = 0;
     double next_sample = 1;
-    ScenarioFile path_log(input_route ? _fsopen("flight-path.csv", "wb", _SH_DENYNO) : nullptr, &std::fclose);
+    ScenarioFile path_log(input_route ? _fsopen(pass_file("flight-path.csv").c_str(), "wb", _SH_DENYNO) : nullptr, &std::fclose);
     if (path_log) std::fputs("seconds,x,y,z\n", path_log.get());
-    ScenarioFile actor_log(actor ? _fsopen("flight-actor.csv", "wb", _SH_DENYNO) : nullptr, &std::fclose);
+    ScenarioFile actor_log(actor ? _fsopen(pass_file("flight-actor.csv").c_str(), "wb", _SH_DENYNO) : nullptr, &std::fclose);
     if (actor && !actor_log) {
         events.emit("error", "actor_telemetry_unavailable");
-        return;
+        return false;
     }
-    if (actor_log) std::fputs("seconds,x,y,z,agl_m,camera_m,route_error_m\n", actor_log.get());
+    if (actor_log) std::fputs("seconds,x,y,z,agl_m,camera_m,route_error_m,route_yaw_deg,camera_yaw,"
+                              "camera_yaw_error,actor_heading_rad,camera_input_accepted\n", actor_log.get());
     const auto sample_actor = [&](double elapsed) {
         actual = player_position();
         if (!usable(actual) || N::PED::IS_PED_IN_ANY_VEHICLE(ped, false, false, false)) {
@@ -309,8 +408,12 @@ void run_flyover(void*) {
         const auto camera = N::CAM::GET_FINAL_RENDERED_CAM_COORD();
         const auto camera_distance = distance(camera, actual);
         const auto route_error = distance(flight_position(elapsed / seconds), actual);
-        std::fprintf(actor_log.get(), "%.3f,%.4f,%.4f,%.4f,%.2f,%.2f,%.2f\n",
-                     elapsed, actual.x, actual.y, actual.z, agl, camera_distance, route_error);
+        const auto heading = heading_at(elapsed) * rad_to_deg;
+        const auto camera_heading = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2).z * rad_to_deg;
+        const auto camera_error = std::abs(std::remainder(camera_heading - heading, 360.0f));
+        std::fprintf(actor_log.get(), "%.3f,%.4f,%.4f,%.4f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.4f,%d\n",
+                     elapsed, actual.x, actual.y, actual.z, agl, camera_distance, route_error,
+                     heading, camera_heading, camera_error, N::ENTITY::GET_ENTITY_HEADING(ped), camera_input_accepted);
         std::fflush(actor_log.get());
         if (!std::isfinite(agl) || agl < 3 || agl > 30) {
             events.emit("error", "actor_altitude_outside_bounds", actual);
@@ -323,27 +426,55 @@ void run_flyover(void*) {
         }
         return true;
     };
-    if (actor && !sample_actor(0)) return;
-    ScenarioFile trace(trace_enabled ? _fsopen("flight-native.csv", "wb", _SH_DENYNO) : nullptr, &std::fclose);
+    if (actor && !sample_actor(0)) return false;
+    ScenarioFile trace(trace_enabled ? _fsopen(pass_file("flight-native.csv").c_str(), "wb", _SH_DENYNO) : nullptr, &std::fclose);
     if (trace) std::fputs("qpc_ticks,event,x,y,z,thread_id\n", trace.get());
-    const auto trace_move = [&](const char* event, N::Vec3 point) {
+    const auto trace_at = [&](const char* event, N::Vec3 point, long long stamp, DWORD thread) {
         if (!trace) return;
-        std::fprintf(trace.get(), "%lld,%s,%.4f,%.4f,%.4f,%lu\n", ticks(), event, point.x, point.y, point.z, GetCurrentThreadId());
+        std::fprintf(trace.get(), "%lld,%s,%.4f,%.4f,%.4f,%lu\n", stamp, event, point.x, point.y, point.z, thread);
         std::fflush(trace.get());
     };
-    const auto step_player = [&](N::Vec3 point, double horizon) {
+    const auto trace_move = [&](const char* event, N::Vec3 point) {
+        trace_at(event, point, ticks(), GetCurrentThreadId());
+    };
+    const auto step_player = [&](N::Vec3 point, double elapsed) {
         trace_move("before_move", point);
         if (actor) {
-            const auto current = player_position();
-            // Retarget ahead of the current time. Use measured progress to adjust
-            // the task's requested movement blend, while the engine moves the ped.
-            const auto travel = std::hypot(point.x - current.x, point.y - current.y);
-            const auto blend = std::clamp(static_cast<float>(travel / horizon * 0.85), 0.1f, 6.0f);
-            N::TASK::TASK_FLY_TO_COORD(ped, blend, point, false, false);
+            const auto state_off = N::ENTITY::GET_ENTITY_COLLISION_DISABLED(ped);
+            N::ENTITY::FREEZE_ENTITY_POSITION(ped, true);
+            N::ENTITY::SET_ENTITY_VELOCITY(ped, {0, 0, 0, 0});
+            const auto heading = heading_at(elapsed);
+            face_route(heading);
+            if (!state_off) N::ENTITY::SET_ENTITY_COLLISION(ped, false, false, true);
+            steer_camera(heading);
+            deferred_ped = ped;
+            deferred_route_position = [](const void* context) {
+                return (*static_cast<const decltype(position_at_execution)*>(context))();
+            };
+            deferred_route_context = &position_at_execution;
+            move_state.store(MoveState::Requested, std::memory_order_release);
+            const auto sent = ticks();
+            do {
+                next_tick();
+                if (events.since(sent) > 2.0) {
+                    auto pending = MoveState::Requested;
+                    if (move_state.compare_exchange_strong(pending, MoveState::Idle)) break;
+                }
+            } while (move_state.load(std::memory_order_acquire) != MoveState::Done);
+            if (!state_off) N::ENTITY::SET_ENTITY_COLLISION(ped, true, true, true);
+            N::ENTITY::FREEZE_ENTITY_POSITION(ped, false);
+            if (move_state.load() != MoveState::Done) {
+                events.emit("error", "post_physics_move_not_scheduled", player_position());
+                return false;
+            }
+            trace_at("coords_begin", deferred_point, deferred_begin, deferred_thread);
+            trace_at("coords_return", deferred_point, deferred_end, deferred_thread);
+            move_state.store(MoveState::Idle, std::memory_order_release);
         } else {
             move_player(ped, point, smooth);
         }
         trace_move("move_returned", point);
+        return true;
     };
     for (int section = 1; section <= 4; ++section) {
         const double checkpoint = section * seconds / 4.0;
@@ -362,35 +493,41 @@ void run_flyover(void*) {
                 next_sample = elapsed + 1;
             }
             if (actor && elapsed >= next_sample) {
-                if (!sample_actor(elapsed)) return;
+                if (!sample_actor(elapsed)) return false;
                 next_sample = elapsed + 1;
             }
             if (!observe_only && elapsed >= next_move) {
-                const auto horizon = actor ? std::max(0.5, std::min(5.0, seconds - elapsed)) : 0.0;
-                const auto point = flight_position(std::min(1.0, (elapsed + horizon) / seconds));
-                if (can_move_player(ped)) step_player(point, horizon);
-                else trace_move("move_skipped", point);
                 next_move = elapsed + movement_interval;
+                const auto point = flight_position(elapsed / seconds);
+                if (can_move_player(ped)) {
+                    if (!step_player(point, elapsed)) return false;
+                    if (actor) {
+                        elapsed = events.since(flight);
+                        continue;
+                    }
+                } else {
+                    trace_move("move_skipped", point);
+                }
             }
-            shvi::wait(0);
+            next_tick();
             elapsed = events.since(flight);
         }
         const auto point = observe_only ? player_position() : flight_position(checkpoint / seconds);
         if (!observe_only && !actor) {
             if (!can_move_player(ped)) {
                 events.emit("error", "player_or_camera_unavailable_at_checkpoint", player_position());
-                return;
+                return false;
             }
-            step_player(point, 0);
+            if (!step_player(point, 0)) return false;
         }
         next_move = events.since(flight) + movement_interval;
-        shvi::wait(0);
+        next_tick();
         if (stationary) actual = point;
-        else if (!check_position(events, ped, point, actual)) return;
-        if (actor && !sample_actor(checkpoint)) return;
+        else if (!check_position(events, ped, point, actual)) return false;
+        if (actor && !sample_actor(checkpoint)) return false;
         if (input_route && travelled < 2.0f) {
             events.emit("error", "input_route_player_did_not_move", actual);
-            return;
+            return false;
         }
         travelled = 0;
         if (section == 2 && (hour_after_half != hour || weather_after_half)) {
@@ -399,12 +536,12 @@ void run_flyover(void*) {
                 weather = weather_after_half;
                 set_weather(weather);
             }
-            shvi::wait(0);
+            next_tick();
         }
         const auto current_hour = N::CLOCK::GET_CLOCK_HOURS();
         if (section == 2 && hour_after_half != hour && current_hour != static_cast<int>(hour_after_half)) {
             events.emit("error", "flight_clock_readback_mismatch", actual, 0, current_hour);
-            return;
+            return false;
         }
         const auto checkpoint_population = nearby_population(actual, ped);
         if (section < 4) {
@@ -414,6 +551,38 @@ void run_flyover(void*) {
             events.emit("finish", "flyover", actual, 0, current_hour, &checkpoint_population, weather_readback());
         }
     }
+    return true;
+}
+
+void run_flyover(void*) {
+    const auto file = scenario_file();
+    if (!file) return;
+    const Events events(file.get());
+    if (!check_natives(events, required_natives)) return;
+    const auto passes = scenario_setting("BENCHMARK_PASS_COUNT", 0);
+    if (passes < 1 || passes > 64) {
+        events.emit("error", "invalid_pass_count");
+        return;
+    }
+    if (!use_pass_settings(1)) {
+        events.emit("error", "pass_setting_too_long");
+        return;
+    }
+    const auto anchor = wait_for_player(events);
+    if (!usable(anchor)) return;
+    const auto ped = N::PLAYER::PLAYER_PED_ID();
+    if (!(ped.lo || ped.hi)) {
+        events.emit("error", "player_unavailable");
+        return;
+    }
+    for (unsigned index = 1; index <= passes; ++index) {
+        if (index > 1 && !use_pass_settings(index)) {
+            events.emit("error", "pass_setting_too_long");
+            return;
+        }
+        if (!run_pass(events, ped, index == 1 ? anchor : player_position(), index == 1)) return;
+    }
+    events.emit("finish", "session", player_position());
 }
 
 }  // namespace

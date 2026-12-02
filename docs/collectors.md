@@ -15,12 +15,11 @@ from pathlib import Path
 import time
 
 path = Path(os.environ["BENCHMARK_METRICS_DIR"]) / "kelvaroq.jsonl"
-sample = {"metric": "memory.latency_ns", "value": 82,
-          "qpc_ns": time.perf_counter_ns()}
+sample = {"metric": "memory.latency_ns", "value": 82, "qpc_ns": time.perf_counter_ns()}
 with path.open("a", encoding="utf-8") as output:
     output.write(json.dumps(sample, allow_nan=False) + "\n")
 ~~~
 
 For per-frame data, keep the file open and append continuously or in small batches. Flush regularly to retain measurements when the game stops. Use one file per producer to avoid concurrent writes. Document units or include them in the metric name, such as `memory.latency_ns`.
 
-`qpc_ns` is monotonic time in nanoseconds on the same Windows machine as the runner. In C or C++, convert `QueryPerformanceCounter` ticks using `QueryPerformanceFrequency`. In Python, use `time.perf_counter_ns()` at measurement time. Filter samples to the half-open interval `[capture_start_qpc_ns, capture_end_qpc_ns)` in `run.json`. The report declares the directory and contract version. The runner preserves raw files. See [run outputs](results.md).
+`qpc_ns` is monotonic time in nanoseconds on the same Windows machine as the runner. In C or C++, convert `QueryPerformanceCounter` ticks using `QueryPerformanceFrequency`. In Python, use `time.perf_counter_ns()` at measurement time. Filter samples to each pass's half-open interval `[capture_start_qpc_ns, capture_end_qpc_ns)` in `run.json` `passes`. The top-level pair spans from the first pass's start to the last pass's end, including the moves between passes. The report declares the directory and contract version. The runner preserves raw files. See [run outputs](results.md).

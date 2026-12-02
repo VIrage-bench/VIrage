@@ -1,0 +1,269 @@
+// Route scout: helps author a track by playing.
+//
+// F9 marks where the player is (marks.jsonl, a beep confirms). status.json
+// says where the player is now, about twice a second. A helper appends lines
+// to commands.txt, read as they arrive:
+//   tp X Y Z [HEADING_DEG]     the game's own teleport, on foot
+//   hover X Y Z [HEADING_DEG]  teleport, then hold the player there in the air
+//                              (frozen, no gravity or collision), facing the heading,
+//                              to see what a flight at that height shows
+//   look HEADING_DEG           turn the gameplay camera toward a heading
+//   free                       let go: gravity, collision, movement back
+//   time HOUR                  set the clock
+//   weather sunny|overcast|fog
+// Files live in BENCHMARK_SCOUT_DIR (else the current folder).
+#include "benchmark_scene.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <numbers>
+#include <sstream>
+#include <string>
+
+namespace {
+
+const char* required_natives[] = {
+    "PLAYER_PED_ID", "GET_ENTITY_COORDS", "GET_ENTITY_HEADING", "GET_ENTITY_HEIGHT_ABOVE_GROUND",
+    "START_PLAYER_TELEPORT", "GET_PLAYER_INDEX", "FREEZE_ENTITY_POSITION", "SET_ENTITY_HEADING",
+    "SET_ENTITY_COLLISION", "SET_PED_GRAVITY", "SET_ENTITY_HAS_GRAVITY", "SET_ENTITY_VELOCITY",
+    "SET_CLOCK_TIME", "GET_CLOCK_HOURS", "SET_WEATHER_TYPE", "GET_FINAL_RENDERED_CAM_COORD",
+    "GET_FINAL_RENDERED_CAM_ROT", "IS_PED_IN_ANY_VEHICLE", "SET_CONTROL_VALUE_NEXT_FRAME",
+    "IS_SCREEN_FADED_IN",
+};
+constexpr float rad_to_deg = 180.0f / std::numbers::pi_v<float>;
+constexpr unsigned input_look_lr = 0xA987235F;
+
+std::string folder() {
+    char path[1024]{};
+    const auto length = GetEnvironmentVariableA("BENCHMARK_SCOUT_DIR", path, sizeof(path));
+    std::string dir = length && length < sizeof(path) ? path : ".";
+    if (dir.back() != '\\' && dir.back() != '/') dir += '\\';
+    return dir;
+}
+
+float heading_deg(shvi_entity_ref ped) {
+    return std::remainder(N::ENTITY::GET_ENTITY_HEADING(ped) * rad_to_deg, 360.0f);
+}
+
+void set_heading(shvi_entity_ref ped, float degrees) {
+    auto radians = degrees / rad_to_deg;
+    if (radians < 0) radians += 2 * std::numbers::pi_v<float>;
+    N::ENTITY::SET_ENTITY_HEADING(ped, radians);
+}
+
+struct Scout {
+    std::string dir = folder();
+    shvi_entity_ref ped{};
+    bool hovering = false;
+    N::Vec3 hover_at{};
+    float look_target = 0;
+    long long look_until = 0;
+    std::size_t command_offset = 0;
+    int marks = 0;
+    bool f9_down = false;
+    long long next_status = 0;
+    long long frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
+
+    double seconds_since(long long start) const { return static_cast<double>(ticks() - start) / frequency; }
+
+    void log(const char* line) {
+        if (auto* file = std::fopen((dir + "scout.log").c_str(), "ab")) {
+            std::fprintf(file, "%s\n", line);
+            std::fclose(file);
+        }
+    }
+
+    std::string describe(const char* kind) {
+        const auto p = N::ENTITY::GET_ENTITY_COORDS(ped, true);
+        const auto agl = N::ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(ped, false);
+        const auto camera = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2);
+        char text[512];
+        std::snprintf(text, sizeof(text),
+            "{\"kind\":\"%s\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading_deg\":%.1f,\"agl_m\":%.2f,"
+            "\"ground_z\":%.3f,\"camera_yaw_deg\":%.1f,\"hour\":%d,\"in_vehicle\":%s,\"hovering\":%s,"
+            "\"qpc_ticks\":%lld}",
+            kind, p.x, p.y, p.z, heading_deg(ped), agl, p.z - agl, camera.z * rad_to_deg,
+            N::CLOCK::GET_CLOCK_HOURS(),
+            N::PED::IS_PED_IN_ANY_VEHICLE(ped, false, false, false) ? "true" : "false",
+            hovering ? "true" : "false", ticks());
+        return text;
+    }
+
+    void mark() {
+        ++marks;
+        auto line = describe("mark");
+        line.insert(1, "\"n\":" + std::to_string(marks) + ",");
+        if (auto* file = std::fopen((dir + "marks.jsonl").c_str(), "ab")) {
+            std::fprintf(file, "%s\n", line.c_str());
+            std::fclose(file);
+        }
+        MessageBeep(MB_OK);
+        log(("marked " + line).c_str());
+    }
+
+    void status() {
+        const auto text = describe("status");
+        const auto temporary = dir + "status.tmp";
+        if (auto* file = std::fopen(temporary.c_str(), "wb")) {
+            std::fprintf(file, "%s\n", text.c_str());
+            std::fclose(file);
+            MoveFileExA(temporary.c_str(), (dir + "status.json").c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+    }
+
+    void release() {
+        if (!hovering) return;
+        hovering = false;
+        N::ENTITY::SET_ENTITY_COLLISION(ped, true, true, true);
+        N::PED::SET_PED_GRAVITY(ped, true);
+        N::ENTITY::SET_ENTITY_HAS_GRAVITY(ped, true);
+        N::ENTITY::FREEZE_ENTITY_POSITION(ped, false);
+    }
+
+    bool teleport(N::Vec3 target, float heading) {
+        release();
+        set_heading(ped, heading);
+        N::PLAYER::START_PLAYER_TELEPORT(N::PLAYER::GET_PLAYER_INDEX(), target, heading / rad_to_deg,
+                                         false, false, false, false, false, false);
+        const auto started = ticks();
+        while (seconds_since(started) < 25) {
+            shvi::wait(0);
+            const auto p = N::ENTITY::GET_ENTITY_COORDS(ped, true);
+            // Height counts too: going down from a hover to the ground at the same spot
+            // is a teleport whose horizontal distance is already zero.
+            if (N::CAM::IS_SCREEN_FADED_IN() && usable(p) && distance(p, target) < 3.0f) return true;
+        }
+        return false;
+    }
+
+    void hover(N::Vec3 target, float heading) {
+        if (!teleport(target, heading)) {
+            log("hover: teleport not confirmed");
+        }
+        hovering = true;
+        hover_at = target;
+        N::ENTITY::FREEZE_ENTITY_POSITION(ped, true);
+        N::ENTITY::SET_ENTITY_VELOCITY(ped, {0, 0, 0, 0});
+        N::PED::SET_PED_GRAVITY(ped, false);
+        N::ENTITY::SET_ENTITY_HAS_GRAVITY(ped, false);
+        N::ENTITY::SET_ENTITY_COLLISION(ped, false, false, true);
+        set_heading(ped, heading);
+        look(heading);
+    }
+
+    void look(float heading) {
+        look_target = heading;
+        look_until = ticks() + 30 * frequency;
+    }
+
+    void steer_camera() {
+        if (!look_until || ticks() > look_until) return;
+        const auto yaw = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2).z * rad_to_deg;
+        const auto error = std::remainder(look_target - yaw, 360.0f);
+        if (!std::isfinite(error) || std::abs(error) < 3) {
+            look_until = 0;
+            return;
+        }
+        N::PAD::SET_CONTROL_VALUE_NEXT_FRAME(0, input_look_lr, std::clamp(-error / 45.0f, -1.0f, 1.0f));
+    }
+
+    void run(const std::string& line) {
+        std::istringstream words(line);
+        std::string verb;
+        words >> verb;
+        float x = 0, y = 0, z = 0, h = heading_deg(ped);
+        if (verb == "tp" || verb == "hover") {
+            if (!(words >> x >> y >> z)) { log(("bad command: " + line).c_str()); return; }
+            words >> h;
+            if (verb == "tp") teleport({x, y, z}, h); else hover({x, y, z}, h);
+        } else if (verb == "look") {
+            if (words >> h) look(h);
+        } else if (verb == "free") {
+            release();
+        } else if (verb == "time") {
+            int hour = 12;
+            if (words >> hour) N::CLOCK::SET_CLOCK_TIME(std::clamp(hour, 0, 23), 0, 0, false);
+        } else if (verb == "weather") {
+            std::string name;
+            words >> name;
+            const std::uint32_t hash = name == "sunny" ? 0x614A1F91u : name == "overcast" ? 0xBB898D2Du
+                                     : name == "fog" ? 0xD61BDE01u : 0u;
+            if (hash) N::MISC::SET_WEATHER_TYPE(hash, true, true, false, 0.0f, false, true);
+        } else if (!verb.empty()) {
+            log(("unknown command: " + line).c_str());
+            return;
+        }
+        log(("done: " + line).c_str());
+        status();
+    }
+
+    void read_commands() {
+        auto* file = std::fopen((dir + "commands.txt").c_str(), "rb");
+        if (!file) return;
+        std::fseek(file, 0, SEEK_END);
+        const auto size = static_cast<std::size_t>(std::ftell(file));
+        if (size < command_offset) command_offset = 0;
+        std::string text(size - command_offset, '\0');
+        std::fseek(file, static_cast<long>(command_offset), SEEK_SET);
+        const auto got = std::fread(text.data(), 1, text.size(), file);
+        std::fclose(file);
+        text.resize(got);
+        const auto end = text.rfind('\n');
+        if (end == std::string::npos) return;
+        command_offset += end + 1;
+        std::istringstream lines(text.substr(0, end));
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            run(line);
+        }
+    }
+
+    void tick() {
+        const bool down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+        if (down && !f9_down) mark();
+        f9_down = down;
+        if (hovering) {
+            N::ENTITY::FREEZE_ENTITY_POSITION(ped, true);
+            N::ENTITY::SET_ENTITY_VELOCITY(ped, {0, 0, 0, 0});
+        }
+        steer_camera();
+        if (ticks() >= next_status) {
+            read_commands();
+            status();
+            next_status = ticks() + frequency / 2;
+        }
+    }
+};
+
+void run_scout(void*) {
+    Scout scout;
+    for (const auto* native : required_natives) {
+        if (!shvi::api()->native_exists(shvi::sdk::EngineHash(native))) {
+            scout.log((std::string("missing native ") + native).c_str());
+            return;
+        }
+    }
+    while (!in_game()) shvi::wait(250);
+    scout.ped = N::PLAYER::PLAYER_PED_ID();
+    // Commands written before the game was ready are ignored.
+    if (auto* file = std::fopen((scout.dir + "commands.txt").c_str(), "rb")) {
+        std::fseek(file, 0, SEEK_END);
+        scout.command_offset = static_cast<std::size_t>(std::ftell(file));
+        std::fclose(file);
+    }
+    scout.log("ready: F9 marks the player's position");
+    for (;;) {
+        const auto current = N::PLAYER::PLAYER_PED_ID();
+        if (current.lo || current.hi) scout.ped = current;
+        scout.tick();
+        shvi::wait(0);
+    }
+}
+
+}  // namespace
+
+extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
+    if (!shvi_api_compatible(api) || !SHVI_API_HAS(api, native_exists)) return SHVI_E_ABI_MISMATCH;
+    shvi::api() = api;
+    return api->script_register(SHVI_THIS_MODULE, run_scout, nullptr);
+}
