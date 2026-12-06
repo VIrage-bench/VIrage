@@ -10,10 +10,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-# Temporarily use the fork until https://github.com/modpapi/scripthook-vi/pull/15
-# is merged. Then switch back to upstream and pin a revision that includes it.
-SCRIPTHOOK_REPOSITORY = "https://github.com/enzofrnt/scripthook-vi.git"
-REVISION = "ddba9c075e17ca509a1943673c0de763bdc83fae"
+SCRIPTHOOK_REPOSITORY = "https://github.com/modpapi/scripthook-vi.git"
+# Upstream merge of the post-physics callback (ScriptHook VI PR #15).
+REVISION = "f36a4f359fb20f439718fad4ee3146ae88fefb54"
 HOST_START = "return shvi::Start(shvi::HostInfoFromTitle(static_cast<HMODULE>(i->image_base), i->exe_path), true);"
 HOST_WITH_ROOT = r"""auto host = shvi::HostInfoFromTitle(static_cast<HMODULE>(i->image_base), i->exe_path);
             wchar_t root[32768];

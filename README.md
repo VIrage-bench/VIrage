@@ -45,9 +45,6 @@ and the game then blocks on its save-failed screen. See
 
 ## Quick start
 
-> [!WARNING]
-> VIrage currently builds ScriptHook VI from [Enzo's fork](https://github.com/enzofrnt/scripthook-vi) at a pinned revision. The fork contains the post-physics callback for the flyover fix. VIrage will switch back to upstream once [ScriptHook VI PR #15](https://github.com/modpapi/scripthook-vi/pull/15) is merged.
-
 With the [prerequisites](#prerequisites) installed, run these commands from the repository root.
 
 ~~~powershell
