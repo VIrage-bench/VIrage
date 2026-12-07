@@ -102,15 +102,53 @@ inline unsigned long scenario_duration() {
     return scenario_setting("BENCHMARK_SCENARIO_SECONDS", 0);
 }
 
+// A save can load into a camera other than the gameplay camera, which holds until the
+// player gives input: tap the look stick left then right, so the view ends where it was.
+inline void wake_gameplay_camera() {
+    constexpr unsigned input_look_lr = 0xA987235F;
+    if (!shvi::api()->native_exists(shvi::sdk::EngineHash("SET_CONTROL_VALUE_NEXT_FRAME"))) return;
+    for (const float input : {-0.6f, 0.6f}) {
+        const auto started = ticks();
+        LARGE_INTEGER frequency{};
+        QueryPerformanceFrequency(&frequency);
+        while (ticks() - started < frequency.QuadPart * 3 / 20) {
+            N::PAD::SET_CONTROL_VALUE_NEXT_FRAME(0, input_look_lr, input);
+            shvi::wait(0);
+        }
+    }
+}
+
 inline N::Vec3 wait_for_player(const Events& events) {
     N::Vec3 anchor{};
     long long stable_since = 0;
     const auto waiting = ticks();
     const auto timeout = scenario_setting("BENCHMARK_SCENARIO_STARTUP_TIMEOUT", 120);
+    auto nudged = waiting;
+    long long reported = 0;
+    double best_stable = 0;
     while (events.since(waiting) < timeout) {
+        if (!reported || events.since(reported) >= 2) {
+            reported = ticks();
+            const auto ped = N::PLAYER::PLAYER_PED_ID();
+            const auto at = player_position();
+            char line[240];
+            std::snprintf(line, sizeof(line),
+                          "ready-check t=%.0f faded_in=%d gameplay_cam=%d playing=%d ped=%d pos=%.1f,%.1f,%.1f best_stable=%.2f",
+                          events.since(waiting), N::CAM::IS_SCREEN_FADED_IN() ? 1 : 0,
+                          N::CAM::IS_GAMEPLAY_CAM_RENDERING() ? 1 : 0, N::PLAYER::IS_PLAYER_PLAYING(0) ? 1 : 0,
+                          (ped.lo || ped.hi) ? 1 : 0, at.x, at.y, at.z, best_stable);
+            shvi::api()->log(line);
+        }
+        if (events.since(nudged) >= 3 && N::CAM::IS_SCREEN_FADED_IN() && N::PLAYER::IS_PLAYER_PLAYING(0)
+            && !N::CAM::IS_GAMEPLAY_CAM_RENDERING()) {
+            shvi::api()->log("ready-check: gameplay camera off, tapping the look stick");
+            wake_gameplay_camera();
+            nudged = ticks();
+        }
         const auto candidate = in_game() ? player_position() : N::Vec3{};
         if (usable(candidate)) {
             if (!stable_since) stable_since = ticks();
+            if (events.since(stable_since) > best_stable) best_stable = events.since(stable_since);
             if (events.since(stable_since) >= 3) {
                 anchor = candidate;
                 break;
