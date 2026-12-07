@@ -68,5 +68,6 @@ void run_lighting(void*) {
 extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
     if (!shvi_api_compatible(api) || !SHVI_API_HAS(api, native_exists)) return SHVI_E_ABI_MISMATCH;
     shvi::api() = api;
+    press_through_title_screen(SHVI_THIS_MODULE);
     return api->script_register(SHVI_THIS_MODULE, run_lighting, nullptr);
 }
