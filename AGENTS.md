@@ -7,6 +7,7 @@
 | Run or edit an in-game scenario or track | [Scenarios](docs/scenarios.md) |
 | Read, filter or compare captures | [Results](docs/results.md) |
 | Edit code, build plugins or diagnose a freeze | [Development](docs/development.md) |
+| Handle a run's exit code or failure in a tool or launcher | [Failure codes](docs/failures.md) |
 | A run failed or the game shows an error screen | [Troubleshooting](docs/troubleshooting.md) |
 
 Follow the [project constitution](.specify/memory/constitution.md) when
