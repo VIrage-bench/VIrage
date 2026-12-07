@@ -366,6 +366,12 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
     nudge = min((s.camera_nudge_s for s in passes if s.camera_nudge_s), default=None)
     next_nudge = None
     while time.monotonic() < deadline:
+        if not loading and not events:
+            loading = game_is_loading(run / "shvi/shvi.log")
+            if not loading and time.monotonic() >= next_press:
+                press_enter(run)
+                report["scenario"]["launch_retries"] += 1
+                next_press = time.monotonic() + LAUNCH_RETRY_SECONDS
         # Read what the plugin wrote before looking at the process, so a crash
         # still leaves the passes that finished before it recorded as such.
         exited = game.poll() is not None
@@ -437,12 +443,6 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
             save_report(run / "run.json", report)
         if exited:
             raise RuntimeError(f"Victory exited during {args.scenario} ({game.returncode})")
-        if not loading and not events:
-            loading = game_is_loading(run / "shvi/shvi.log")
-            if not loading and time.monotonic() >= next_press:
-                press_enter(run)
-                report["scenario"]["launch_retries"] += 1
-                next_press = time.monotonic() + LAUNCH_RETRY_SECONDS
         if nudge and events:
             now = time.monotonic()
             if next_nudge is None:
