@@ -330,7 +330,6 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     constexpr float rad_to_deg = 180.0f / std::numbers::pi_v<float>;
     constexpr unsigned input_look_lr = 0xA987235F;
     constexpr float camera_start_error = 8.0f;
-    constexpr float camera_stop_error = 4.0f;
     bool camera_input_accepted = false;
     bool camera_correcting = false;
     // Turn the gameplay camera toward the route with the look stick, only when it
@@ -339,8 +338,10 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         const auto yaw = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2).z * rad_to_deg;
         if (!std::isfinite(yaw)) return 180.0f;
         const auto error = std::remainder(heading * rad_to_deg - yaw, 360.0f);
-        camera_correcting = std::abs(error) > (camera_correcting ? camera_stop_error : camera_start_error);
-        const auto input = camera_correcting ? std::clamp(-error / 45.0f, -strongest, strongest) : 0.0f;
+        // Small continuous corrections: a correction in bursts shows as a jerk.
+        camera_correcting = std::abs(error) > 1.0f;
+        const auto limit = strongest > 0.75f ? strongest : 0.3f;
+        const auto input = camera_correcting ? std::clamp(-error / 60.0f, -limit, limit) : 0.0f;
         camera_input_accepted = N::PAD::SET_CONTROL_VALUE_NEXT_FRAME(0, input_look_lr, input);
         return std::abs(error);
     };
@@ -382,9 +383,29 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         callback(apply_after_physics);
     }
     const auto flight = events.emit("phase", "flight", actual, 0, observed_hour, &population, weather_readback());
-    const auto position_at_execution = [&] { return flight_position(events.since(flight) / seconds); };
+    // The actor moves once per frame. Placing it where the route is at the moment the move
+    // runs makes the distance per frame follow the jitter of that moment (4 to 6.4 m/s for
+    // 5 m/s), which shows as judder. Advance a route clock by the average frame time
+    // instead, and pull it gently toward the real time so the pass keeps its length.
+    double route_clock = 0, frame_average = 0;
+    long long last_move = 0;
+    const auto position_at_execution = [&] {
+        const auto now = ticks();
+        const auto real = events.since(flight);
+        if (!last_move) {
+            route_clock = real;
+        } else {
+            const auto interval = std::clamp(events.since(last_move), 0.0, 0.2);
+            frame_average = frame_average ? frame_average + 0.05 * (interval - frame_average) : interval;
+            // Never backwards: a clock ahead of the real time only slows down.
+            route_clock += std::max(0.0, frame_average + 0.05 * (real - route_clock));
+        }
+        last_move = now;
+        return flight_position(route_clock / seconds);
+    };
     constexpr const char* names[] = {"quarter", "half", "three_quarters"};
-    const double movement_interval = step_ms / 1000.0;
+    // The actor moves on every frame; step_ms only paces the other modes.
+    const double movement_interval = actor ? 0.0 : step_ms / 1000.0;
     double next_move = actor ? 0 : movement_interval;
     N::Vec3 last_sample = actual;
     float travelled = 0;
@@ -407,7 +428,9 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         const auto agl = N::ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(ped, false);
         const auto camera = N::CAM::GET_FINAL_RENDERED_CAM_COORD();
         const auto camera_distance = distance(camera, actual);
-        const auto route_error = distance(flight_position(elapsed / seconds), actual);
+        // The route clock can trail the real time after a slowdown (up to 13 m measured), so
+        // check the actor against the point it was last placed at.
+        const auto route_error = distance(last_move ? deferred_point : flight_position(elapsed / seconds), actual);
         const auto heading = heading_at(elapsed) * rad_to_deg;
         const auto camera_heading = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2).z * rad_to_deg;
         const auto camera_error = std::abs(std::remainder(camera_heading - heading, 360.0f));
@@ -512,7 +535,10 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             next_tick();
             elapsed = events.since(flight);
         }
-        const auto point = observe_only ? player_position() : flight_position(checkpoint / seconds);
+        // The actor is placed from the post-physics callback, where the route is at the time
+        // it runs: at a low frame rate that is past the checkpoint, so check where it was put.
+        const auto point = observe_only ? player_position()
+            : actor ? deferred_point : flight_position(checkpoint / seconds);
         if (!observe_only && !actor) {
             if (!can_move_player(ped)) {
                 events.emit("error", "player_or_camera_unavailable_at_checkpoint", player_position());

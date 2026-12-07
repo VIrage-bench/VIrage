@@ -36,10 +36,14 @@ radius_m = 25
 `start`, `waypoints` and `end` are ordered world coordinates `[x, y, z]`.
 Set Z for the intended route altitude. Supply up to 14 intermediate points.
 `actor` uses the native solo flight task. `position` and `smooth` move
-the character through scripted coordinates. Set `step_ms` to 50–1000 ms in
-actor mode or 100–1000 ms in position and smooth modes. Smooth also accepts
-0 for updates on every ScriptHook tick. These modes position the character
-directly. The flight task checks ground clearance, trajectory and camera.
+the character through scripted coordinates. Set `step_ms` to 100–1000 ms in
+position and smooth modes. Smooth also accepts 0 for updates on every
+ScriptHook tick. These modes position the character directly. Actor mode
+moves the character on every frame by the average frame time, so the speed on
+screen stays steady when frame times vary. It still accepts `step_ms` (50–1000)
+but ignores it. After a slowdown the actor can trail the clock by a few metres,
+and then catches up gradually. The flight task checks ground clearance,
+trajectory and camera.
 
 ## Passes
 
