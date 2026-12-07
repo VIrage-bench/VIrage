@@ -700,6 +700,8 @@ def record(args, passes):
             environment["VICTORY_DATA_DIR"] = str(run / "data")
         shutil.copytree(hook, run / "shvi")
         (run / "shvi/plugins/hello_engine.asi").unlink()
+        # A log left by an earlier use of the tools would read as this game loading.
+        (run / "shvi/shvi.log").unlink(missing_ok=True)
         shutil.copy2(scenario_plugin, run / "shvi/plugins")
         environment.update(
             VICTORY_GAME_DIR=str(game_exe.parent),
