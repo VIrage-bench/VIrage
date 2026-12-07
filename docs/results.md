@@ -30,4 +30,6 @@ Compare `complete` runs with the same scene, settings and equivalent initial sta
 
 Exclude runs with `diagnostic: true` from performance comparisons.
 
-When a run fails, look up its `reason` in [Troubleshooting](troubleshooting.md).
+When a run fails, `failure.code` and the process exit code say why
+([Failure codes](failures.md)); then look up its `reason` in
+[Troubleshooting](troubleshooting.md).

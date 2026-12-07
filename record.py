@@ -24,6 +24,42 @@ from track_config import read_track
 ROOT = Path(__file__).resolve().parent
 TRACKS = ROOT / "tracks"
 
+# Process exit codes and `run.json` `failure.code` values. Hosts rely on them:
+# docs/failures.md is the contract, and a published number keeps its meaning.
+EXIT_CODES = {
+    "internal": 1,
+    "usage": 2,
+    "contaminated": 3,
+    "cancelled": 4,
+    "scenario_error": 10,
+    "startup_timeout": 11,
+    "scenario_timeout": 12,
+    "game_exited": 13,
+    "frames_stalled": 14,
+    "save_failed": 15,
+    "host_busy": 16,
+    "scenario_mismatch": 17,
+    "frame_data": 18,
+    "tooling": 19,
+}
+
+
+class RunFailure(RuntimeError):
+    """A failure with a stable code; `details` are added to `run.json` `failure`."""
+
+    def __init__(self, code, message, **details):
+        super().__init__(message)
+        self.failure = {"code": code, **details}
+
+
+def exit_code(report):
+    status = report["status"]
+    if status == "complete":
+        return 0
+    if status == "failed":
+        return EXIT_CODES[report.get("failure", {}).get("code", "internal")]
+    return EXIT_CODES.get(status, EXIT_CODES["internal"])
+
 
 def digest(path):
     with path.open("rb") as source:
@@ -195,9 +231,9 @@ class LoadMonitor:
         try:
             received = self.rows.get(timeout=12)
         except queue.Empty as error:
-            raise RuntimeError("Windows load counters stopped responding") from error
+            raise RunFailure("tooling", "Windows load counters stopped responding") from error
         if received is None:
-            raise RuntimeError("Windows load counters unavailable; see load.stderr.log")
+            raise RunFailure("tooling", "Windows load counters unavailable; see load.stderr.log")
         timestamp, line = received
         data = json.loads(line)
         processes = [row for row in data["cpu"] if row["IDProcess"] not in excluded]
@@ -241,7 +277,7 @@ class LoadMonitor:
             quiet = 0 if entry["overloaded"] else quiet + 1
             if quiet >= 2:
                 return
-        raise RuntimeError("Background CPU/GPU load stayed above limits; see load.jsonl")
+        raise RunFailure("host_busy", "Background CPU/GPU load stayed above limits; see load.jsonl")
 
 
 FLIGHT_WEATHER = {"sunny": 0x614A1F91, "overcast": 0xBB898D2D, "fog": 0xD61BDE01}
@@ -269,7 +305,7 @@ def expected_events(count):
 def event_time(event):
     ticks, frequency = event["qpc_ticks"], event["qpc_hz"]
     if not isinstance(ticks, int) or not isinstance(frequency, int) or ticks <= 0 or frequency <= 0:
-        raise RuntimeError("Invalid scenario timestamp")
+        raise RunFailure("scenario_mismatch", "Invalid scenario timestamp")
     return ticks * 1_000_000_000 // frequency
 
 
@@ -359,14 +395,18 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
                     events.append(event)
                     if current is not None:
                         entries[current]["events"].append(event)
-                    raise RuntimeError(f"ScriptHook {args.scenario} failed: {name}")
+                    raise RunFailure(
+                        "scenario_error", f"ScriptHook {args.scenario} failed: {name}", event=name
+                    )
                 expected = (
                     ("setup", "teleport") if (kind, name) == ("setup", "spawn") else (kind, name)
                 )
                 if len(events) >= len(order) or expected != order[len(events)]:
-                    raise RuntimeError(f"Unexpected {args.scenario} event: {kind}/{name}")
+                    raise RunFailure(
+                        "scenario_mismatch", f"Unexpected {args.scenario} event: {kind}/{name}"
+                    )
                 if events and timestamp <= event_time(events[-1]):
-                    raise RuntimeError(f"Out-of-order {args.scenario} timestamp")
+                    raise RunFailure("scenario_mismatch", f"Out-of-order {args.scenario} timestamp")
                 events.append(event)
                 if kind == "pass":
                     current = int(name) - 1
@@ -377,9 +417,10 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
                 print(f"{args.scenario.capitalize()}: {label}{kind} {name}", flush=True)
                 if kind == "anchor" and args.anchor is not None:
                     if math.dist(args.anchor, event["position"]) > args.anchor_radius:
-                        raise RuntimeError(
+                        raise RunFailure(
+                            "scenario_mismatch",
                             f"Save loaded at {event['position']}; expected within "
-                            f"{args.anchor_radius:g} m of {args.anchor}"
+                            f"{args.anchor_radius:g} m of {args.anchor}",
                         )
                 if name == "flight":
                     settings = passes[current]
@@ -399,8 +440,9 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
                         abs((finish - begin) / 1e9 - expected_seconds) > 1
                         for _, begin, finish in windows
                     ):
-                        raise RuntimeError(
-                            f"Pass {current + 1}: phase duration outside the 1 s tolerance"
+                        raise RunFailure(
+                            "scenario_mismatch",
+                            f"Pass {current + 1}: phase duration outside the 1 s tolerance",
                         )
                     begin = entry["capture_start_qpc_ns"]
                     disturbed = any(
@@ -416,7 +458,11 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
                     return any(entry["status"] == "contaminated" for entry in entries)
             save_report(run / "run.json", report)
         if exited:
-            raise RuntimeError(f"Victory exited during {args.scenario} ({game.returncode})")
+            raise RunFailure(
+                "game_exited",
+                f"Victory exited during {args.scenario} ({game.returncode})",
+                game_exit_code=game.returncode,
+            )
         if nudge and events:
             now = time.monotonic()
             if next_nudge is None:
@@ -426,9 +472,10 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
                 next_nudge = now + nudge
         if failure := saves.failure():
             report["save_failure"] = failure
-            raise RuntimeError(
+            raise RunFailure(
+                "save_failed",
                 "Victory could not write a game save; the game's save-failed screen "
-                f"blocks the run ({failure[:160]}). See docs/troubleshooting.md"
+                f"blocks the run ({failure[:160]}). See docs/troubleshooting.md",
             )
         phase = "capture" if "capture_start_qpc_ns" in report else "startup"
         if phase == "capture":
@@ -449,11 +496,14 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
                             report["hang_dump_followup"] = write_hang_dump(
                                 game.pid, run / "flight-hang-followup.dmp"
                             )
-                raise RuntimeError(f"No frames presented for 12 s during {args.scenario}")
+                raise RunFailure(
+                    "frames_stalled", f"No frames presented for 12 s during {args.scenario}"
+                )
         samples.append(monitor.sample(phase, args, game.pid))
-    raise RuntimeError(
+    raise RunFailure(
+        "scenario_timeout" if "capture_start_qpc_ns" in report else "startup_timeout",
         f"{args.scenario.capitalize()} timed out waiting for {waiting_for}; "
-        "see scenario.jsonl and shvi/shvi.log"
+        "see scenario.jsonl and shvi/shvi.log",
     )
 
 
@@ -726,8 +776,9 @@ def record(args, passes):
                     )
                 except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                     report["wpr"] = {"status": "failed", "error": str(error)}
-                    raise RuntimeError(
-                        f"{error}\nRun --wpr from a Windows terminal opened as administrator."
+                    raise RunFailure(
+                        "tooling",
+                        f"{error}\nRun --wpr from a Windows terminal opened as administrator.",
                     ) from error
                 wpr_instance = instance
                 report["wpr"]["status"] = "recording"
@@ -740,9 +791,12 @@ def record(args, passes):
             disturbed = wait_for_scenario(game, run, args, passes, monitor, report)
             report["status"] = "contaminated" if disturbed else "complete"
     except KeyboardInterrupt:
-        report.update(status="cancelled", reason="Interrupted by operator")
+        report.update(
+            status="cancelled", reason="Interrupted by operator", failure={"code": "cancelled"}
+        )
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
-        report.update(status="failed", reason=str(error))
+        failure = getattr(error, "failure", {"code": "internal"})
+        report.update(status="failed", reason=str(error), failure=failure)
     finally:
         for process in (game, monitor.process if monitor else None):
             try:
@@ -751,12 +805,15 @@ def record(args, passes):
                 message = f"Cannot stop PID {process.pid}: {error}"
                 report.setdefault("cleanup_errors", []).append(message)
                 report.setdefault("reason", message)
+                report.setdefault("failure", {"code": "tooling"})
                 report["status"] = "failed"
         stopped = time.perf_counter_ns()
         for entry in report["passes"]:
             if entry["status"] == "running":
                 # The pass the game was in when the session stopped.
                 entry["status"] = "cancelled" if report["status"] == "cancelled" else "failed"
+                if "failure" in report:
+                    report["failure"]["pass"] = entry["index"]
                 if "capture_start_qpc_ns" in entry:
                     entry["capture_end_qpc_ns"] = stopped
         if wpr_instance:
@@ -769,6 +826,7 @@ def record(args, passes):
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 report["wpr"] = {"status": "failed", "error": str(error)}
                 report.setdefault("reason", str(error))
+                report.setdefault("failure", {"code": "tooling"})
                 if report["status"] != "cancelled":
                     report["status"] = "failed"
                 try:
@@ -804,22 +862,29 @@ def record(args, passes):
                         report.update(
                             status="failed",
                             reason="The frame producer did not record frame intervals",
+                            failure={"code": "frame_data"},
                         )
                     elif not all(
                         "summary" in entry and all(entry["summary"]["phases"].values())
                         for entry in report["passes"]
                     ):
                         report.update(
-                            status="failed", reason="A scenario phase has no frame intervals"
+                            status="failed",
+                            reason="A scenario phase has no frame intervals",
+                            failure={"code": "frame_data"},
                         )
             except (OSError, UnicodeError, csv.Error) as error:
-                report.update(status="failed", reason=f"Cannot read frame data: {error}")
+                report.update(
+                    status="failed",
+                    reason=f"Cannot read frame data: {error}",
+                    failure={"code": "frame_data"},
+                )
         report["finished_utc"] = datetime.now(UTC).isoformat()
         save_report(report_path, report)
     print(f"{report['status']}: {report_path}")
     if report.get("reason"):
         print(report["reason"])
-    return 0 if report["status"] == "complete" else 1
+    return exit_code(report)
 
 
 def main():
@@ -890,7 +955,7 @@ def main():
             print(f"Track {settings.track}: pass {index}/{len(passes)} {name}", flush=True)
         return record(args, passes)
     except (ValueError, OSError, OverflowError) as error:
-        parser.exit(1, f"{error}\n")
+        parser.exit(EXIT_CODES["usage"], f"{error}\n")
 
 
 if __name__ == "__main__":

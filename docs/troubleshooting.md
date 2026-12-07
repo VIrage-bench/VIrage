@@ -1,7 +1,8 @@
 # Troubleshooting
 
 Each section starts from what you see: the reason printed by `record.py`
-(also in `run.json` → `reason`) or what the game shows on screen.
+(also in `run.json` → `reason`) or what the game shows on screen. The exit
+codes and `failure.code` values are listed in [Failure codes](failures.md).
 
 ## "Victory could not write a game save"
 
