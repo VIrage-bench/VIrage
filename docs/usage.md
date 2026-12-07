@@ -30,6 +30,15 @@ A track file supplies the route and measurement conditions. `virage-reference`
 is the common baseline; `atlantic` and `atlantic-day-night` fly a single
 longer route. See [track configuration](scenarios.md).
 
+## How long a run takes
+
+`virage-reference` takes about 8 minutes from launch to the report: about
+80 s to load, then for each of the five zones about 20 s to get there and warm
+up and 51 to 60 s of measured flight (just under 5 minutes in all). A first
+launch that still prepares shaders, a slow disk or the wait for the PC to be
+idle make it longer. `record.py` prints the expected duration of the chosen
+track before it starts the game.
+
 Set Victory options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`. Use `--title-arg=VALUE` for title arguments and `--cache` for the derived-data cache. With `--save`, the runner copies and hashes the snapshot and routes Victory to it through `VICTORY_DATA_DIR`. Without it, Victory uses its usual data. The `--victory` shorthand remains supported.
 
 The runner waits for two background-load samples below the limits. A breach during capture marks the run `contaminated`. Defaults are 15% total CPU and 20% for the busiest GPU engine outside Victory. Adjust them with `--max-background-cpu` and `--max-background-gpu`.

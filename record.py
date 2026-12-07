@@ -256,6 +256,20 @@ PASS_EVENTS = (
 )
 # Longest a pass may take to reach its start and warm up after the previous one ends.
 PASS_TRANSITION_SECONDS = 90
+# Typical times outside the flights, for the announced duration only: measured on one
+# PC at about 80 s to load the save and 21 s to reach and warm up each pass.
+TYPICAL_LOAD_SECONDS = 80
+TYPICAL_PASS_SETUP_SECONDS = 21
+
+
+def expected_duration(passes):
+    """What to tell the user before the game starts."""
+    flights = sum(settings.seconds for settings in passes)
+    total = flights + TYPICAL_LOAD_SECONDS + TYPICAL_PASS_SETUP_SECONDS * len(passes)
+    return (
+        f"Expected duration: about {max(1, round(total / 60))} min, "
+        f"of which {flights // 60} min {flights % 60:02d} s of measured flight"
+    )
 
 
 def expected_events(count):
@@ -888,6 +902,7 @@ def main():
                 else (settings.pass_name)
             )
             print(f"Track {settings.track}: pass {index}/{len(passes)} {name}", flush=True)
+        print(expected_duration(passes), flush=True)
         return record(args, passes)
     except (ValueError, OSError, OverflowError) as error:
         parser.exit(1, f"{error}\n")
