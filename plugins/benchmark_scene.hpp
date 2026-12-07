@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <string>
+#include <thread>
 
 namespace N = shvi::nativedb;
 inline long long ticks() {
@@ -23,6 +25,50 @@ inline bool usable(N::Vec3 position) {
 
 inline float distance(N::Vec3 a, N::Vec3 b) {
     return std::hypot(std::hypot(a.x - b.x, a.y - b.y), a.z - b.z);
+}
+
+// The port's launch input presses A once. A title screen that comes up later waits for a
+// button until the startup timeout. From the moment the plugin loads, press A (Enter, which
+// the keyboard's stand-in pad maps to A) every 10 s through the port's scripted-keys file,
+// which the game reads with or without focus, until ScriptHook logs the first linked script.
+inline bool title_screen_passed(const std::wstring& log) {
+    std::FILE* file = _wfsopen(log.c_str(), L"rb", _SH_DENYNO);
+    if (!file) return false;
+    std::string text;
+    char buffer[65536];
+    for (std::size_t read; (read = std::fread(buffer, 1, sizeof(buffer), file)) > 0;) text.append(buffer, read);
+    std::fclose(file);
+    return text.find("script linked ") != std::string::npos;
+}
+
+inline void press_through_title_screen(const void* anchor) {
+    HMODULE plugin{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCWSTR>(anchor), &plugin)) return;
+    wchar_t keys[MAX_PATH]{};
+    DWORD length = 0;
+    for (const auto* name : {L"VICTORY_KEYS_FILE", L"KELVAROQ_KEYS_FILE"}) {
+        length = GetEnvironmentVariableW(name, keys, MAX_PATH);
+        if (length && length < MAX_PATH) break;
+    }
+    wchar_t module[MAX_PATH]{};
+    const auto module_length = GetModuleFileNameW(plugin, module, MAX_PATH);
+    if (!length || length >= MAX_PATH || !module_length || module_length >= MAX_PATH) return;
+    // The plugin is in <ScriptHook>\plugins; ScriptHook logs to <ScriptHook>\shvi.log.
+    std::wstring log(module);
+    log.resize(log.find_last_of(L"\\/"));
+    log.resize(log.find_last_of(L"\\/") + 1);
+    log += L"shvi.log";
+    std::thread([keys = std::wstring(keys), log] {
+        Sleep(20000);
+        for (int press = 0; press < 60 && !title_screen_passed(log); ++press) {
+            if (std::FILE* file = _wfsopen(keys.c_str(), L"ab", _SH_DENYNO)) {
+                std::fputs("Enter 0.200 0.000\n", file);
+                std::fclose(file);
+            }
+            Sleep(10000);
+        }
+    }).detach();
 }
 
 struct Population {
