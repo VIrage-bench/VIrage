@@ -290,6 +290,24 @@ def pass_windows(entry, end):
     ]
 
 
+# The title screen can appear after the launch input has already fired, so it is
+# repeated at this interval until the game starts loading.
+LAUNCH_RETRY_SECONDS = 10
+
+
+def game_is_loading(hook_log):
+    """True once ScriptHook has seen the game link a script: the title screen is behind."""
+    try:
+        return b"script linked " in hook_log.read_bytes()
+    except OSError:
+        return False
+
+
+def press_enter(run):
+    with (run / "flight-input.txt").open("a", encoding="ascii") as keys:
+        keys.write("Enter 0.200 0.000\n")
+
+
 def nudge_camera(run):
     """A short right-stick tap left then right (J, L): input the game counts as the player's."""
     with (run / "flight-input.txt").open("a", encoding="ascii") as keys:
@@ -340,6 +358,8 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
     deadline = time.monotonic() + args.startup_timeout
     waiting_for = "the game to load"
     saves = SaveWatch(run / "victory.log")
+    loading = False
+    next_press = time.monotonic() + 2 * LAUNCH_RETRY_SECONDS
     # The game cuts to its idle camera after ~80 s without player input, and the
     # moves between passes count as none: tap the camera stick all session long,
     # from the moment the save is loaded.
@@ -417,6 +437,12 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
             save_report(run / "run.json", report)
         if exited:
             raise RuntimeError(f"Victory exited during {args.scenario} ({game.returncode})")
+        if not loading and not events:
+            loading = game_is_loading(run / "shvi/shvi.log")
+            if not loading and time.monotonic() >= next_press:
+                press_enter(run)
+                report["scenario"]["launch_retries"] += 1
+                next_press = time.monotonic() + LAUNCH_RETRY_SECONDS
         if nudge and events:
             now = time.monotonic()
             if next_nudge is None:
@@ -690,14 +716,15 @@ def record(args, passes):
             environment.update(pass_environment(index, settings))
         launch_keys = "10:Enter"
         environment.update(VICTORY_CONTROLS="keyboard", VICTORY_KEYS=launch_keys)
-        for setting in ("VICTORY_KEYS_FROM", "VICTORY_KEYS_FILE", "VICTORY_INPUT_REPLAY"):
+        for setting in ("VICTORY_KEYS_FROM", "VICTORY_INPUT_REPLAY"):
             environment.pop(setting, None)
+        (run / "flight-input.txt").touch()
+        environment["VICTORY_KEYS_FILE"] = str(run / "flight-input.txt")
+        report["scenario"]["launch_retries"] = 0
         if any(settings.camera_nudge_s for settings in passes):
             report["scenario"]["camera_nudge_s"] = min(
                 settings.camera_nudge_s for settings in passes if settings.camera_nudge_s
             )
-            (run / "flight-input.txt").touch()
-            environment["VICTORY_KEYS_FILE"] = str(run / "flight-input.txt")
         report["scenario"]["launch_input"] = environment["VICTORY_KEYS"]
         if args.cache:
             environment["VICTORY_CACHE_DIR"] = str(args.cache.resolve())

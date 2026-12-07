@@ -60,6 +60,15 @@ watches files: close the editor that has the repository open, or pass
 (OneDrive, Dropbox). Excluding the folder from Microsoft Defender does not
 help: Defender was not the cause.
 
+## The game stays on its title screen
+
+`record.py` presses Enter 10 s after the game starts reading input. When the
+title screen appears later than that (a first launch that still prepares
+shaders, a slow disk), it presses again every 10 s until ScriptHook logs the
+first `script linked` line in `shvi/shvi.log`. `run.json` →
+`scenario.launch_retries` counts the extra presses. The port must support
+`VICTORY_KEYS_FILE`.
+
 ## The game stops presenting frames ("No frames presented for 12 s")
 
 See [Diagnose a flyover freeze](development.md#diagnose-a-flyover-freeze).
