@@ -6,7 +6,7 @@ conditions and one or more measured passes. Use `--track atlantic`,
 
 | Built-in track | Passes |
 | --- | --- |
-| [VIrage camera reference](../tracks/virage-camera.toml) | The baseline to use: the five zones of the VIrage reference flown by the camera alone (`motion = "camera"`): the first four zones of the VIrage reference, then a recorded walk through Jason's house (46 s) in place of Emerald Spring, half at 12:00 and half at 22:00 |
+| [VIrage camera reference](../tracks/virage-camera.toml) | The baseline to use, flown by the camera alone (`motion = "camera"`): the first four zones of the VIrage reference, then a recorded walk through Jason's house (46 s) in place of Emerald Spring, half at 12:00 and half at 22:00 |
 | [Atlantic](../tracks/atlantic.toml) | Five-minute solo flyover at 22:00 |
 | [Atlantic day and night](../tracks/atlantic-day-night.toml) | The same route at 12:00 and 22:00, with the same weather |
 | [VIrage reference](../tracks/virage-reference.toml) | Deprecated, kept to reproduce older results (actor mode). The former common baseline: five zones from [`tracks/zones/`](../tracks/zones/) in one launch, about 300 m at 5 m/s each (51–60 s), half at 12:00 and half at 22:00 |
