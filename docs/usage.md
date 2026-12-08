@@ -22,17 +22,18 @@ uv selects Python 3.12 from `.python-version`. The runner uses the Python standa
 Pass the port executable as `--executable` and the main game executable as `--game`. VIrage uses the latter’s parent directory for the game files. Both paths are required. Use a Victory-compatible port with `VICTORY_LOAD_DLLS` support, the supported title’s Xbox 1.0.2.1 files and optionally a local `<title-id>/saves` directory. Keep local inputs under `local/` and captures under `runs/`. Git ignores both directories.
 
 ~~~powershell
-uv run --locked python record.py --track virage-reference --executable 'D:\Victory\victory.exe' `
+uv run --locked python record.py --track virage-camera --executable 'D:\Victory\victory.exe' `
     --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
 ~~~
 
-A track file supplies the route and measurement conditions. `virage-reference`
-is the common baseline; `atlantic` and `atlantic-day-night` fly a single
+A track file supplies the route and measurement conditions. `virage-camera`
+is the common baseline (the camera flies alone); `virage-reference`, the same
+zones in the deprecated actor mode, stays to reproduce older results; `atlantic` and `atlantic-day-night` fly a single
 longer route. See [track configuration](scenarios.md).
 
 ## How long a run takes
 
-`virage-reference` takes about 8 minutes from launch to the report: about
+`virage-camera` and `virage-reference` take about 8 minutes from launch to the report: about
 80 s to load, then for each of the five zones about 20 s to get there and warm
 up and 51 to 60 s of measured flight (just under 5 minutes in all). A first
 launch that still prepares shaders, a slow disk or the wait for the PC to be

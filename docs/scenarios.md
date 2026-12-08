@@ -6,9 +6,10 @@ conditions and one or more measured passes. Use `--track atlantic`,
 
 | Built-in track | Passes |
 | --- | --- |
+| [VIrage camera reference](../tracks/virage-camera.toml) | The baseline to use: the five zones of the VIrage reference flown by the camera alone (`motion = "camera"`) |
 | [Atlantic](../tracks/atlantic.toml) | Five-minute solo flyover at 22:00 |
 | [Atlantic day and night](../tracks/atlantic-day-night.toml) | The same route at 12:00 and 22:00, with the same weather |
-| [VIrage reference](../tracks/virage-reference.toml) | The common baseline: five zones from [`tracks/zones/`](../tracks/zones/) in one launch, about 300 m at 5 m/s each (51–60 s), half at 12:00 and half at 22:00 |
+| [VIrage reference](../tracks/virage-reference.toml) | Deprecated, kept to reproduce older results (actor mode). The former common baseline: five zones from [`tracks/zones/`](../tracks/zones/) in one launch, about 300 m at 5 m/s each (51–60 s), half at 12:00 and half at 22:00 |
 
 The game launches once per run and plays every pass in order. Before each
 pass the character moves to that pass's start, then the pass applies its own
@@ -40,6 +41,11 @@ Set Z for the intended route altitude. Supply up to 14 intermediate points.
 every ScriptHook tick.
 
 ### Actor or camera: which one to choose
+
+**Actor mode is deprecated.** Use `motion = "camera"` for new tracks and the
+[VIrage camera reference](../tracks/virage-camera.toml) for comparisons. Actor
+mode stays so that older results can still be reproduced; `record.py` prints a
+warning when a track uses it.
 
 Two modes fly the route on the frame clock. They measure the same route at the
 same speed, but they do not move the same thing.
@@ -146,8 +152,10 @@ run outside 3–30 m above ground.
 
 A track can list other tracks instead of describing a route. The included
 passes run in order in the same game launch.
-[VIrage reference](../tracks/virage-reference.toml) is built this way: run it
-with `--track virage-reference` to produce the common baseline.
+[VIrage camera reference](../tracks/virage-camera.toml) is built this way: run
+it with `--track virage-camera` to produce the common baseline. It includes the
+same zones as the deprecated [VIrage reference](../tracks/virage-reference.toml)
+and sets `motion = "camera"` for all of them.
 
 ~~~toml
 [override]
@@ -170,8 +178,9 @@ track = "zones/downtown-high"
 - An included track can include others in turn. A track that includes itself,
   or the same pass twice, is rejected.
 - `[override]` imposes `camera_nudge_s`, `pedestrian_density`,
-  `vehicle_density` or `trace` on every included pass. When tracks are nested,
-  the outermost one wins.
+  `vehicle_density` or `trace` on every included pass, and `motion` on every
+  included route (for example `motion = "camera"` to fly actor zones with the
+  camera alone). When tracks are nested, the outermost one wins.
 - `[environment]` adds variables to every included pass and wins over theirs.
   Since all passes share one launch, the included tracks must end up with the
   same variables.

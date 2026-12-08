@@ -41,7 +41,7 @@ PASS_KEYS = (
     "pedestrian_density vehicle_density trace camera_nudge_s"
 )
 # What a track made of other tracks may impose on every pass it includes.
-OVERRIDE_KEYS = "camera_nudge_s pedestrian_density vehicle_density trace"
+OVERRIDE_KEYS = "camera_nudge_s pedestrian_density vehicle_density trace motion"
 
 
 def include_path(parent, name):
@@ -80,7 +80,9 @@ def read_track(path, override=None, stack=()):
     if any(not 2 < length < math.inf for length in leg_lengths):
         raise ValueError("Consecutive route points must be more than 2 m apart")
     route_length = sum(leg_lengths)
-    motion = route.get("motion", "actor")
+    # A track made of tracks may fly every route it includes in one mode.
+    override = dict(override or {})
+    motion = override.pop("motion", route.get("motion", "actor"))
     if motion not in ("actor", "camera", "position", "smooth"):
         raise ValueError("route.motion must be actor, camera, position or smooth")
     step = route.get(

@@ -50,7 +50,7 @@ With the [prerequisites](#prerequisites) installed, run these commands from the 
 ~~~powershell
 uv sync --locked
 uv run --locked python prepare_tools.py
-uv run --locked python record.py --track virage-reference --executable 'D:\Victory\victory.exe' `
+uv run --locked python record.py --track virage-camera --executable 'D:\Victory\victory.exe' `
     --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
 ~~~
 
@@ -72,7 +72,7 @@ Use VIrage to measure performance reproducibly.
 1. Clone https://github.com/VIrage-bench/VIrage.git and use the same VIrage
    revision throughout. Read AGENTS.md first, then docs/usage.md for setup,
    docs/scenarios.md for tracks, and docs/results.md for interpreting results.
-2. Use the same track for every run. Start with --track virage-reference. Pass the
+2. Use the same track for every run. Start with --track virage-camera. Pass the
    same local reference save with --save. Check that every run.json
    contains matching save_sha256 and track.sha256 values before comparing.
 3. For an A/B comparison, state the single variable under test. Keep the

@@ -1,4 +1,6 @@
-# VIrage reference: the session everyone runs as a common baseline.
+# VIrage reference: the former common baseline, kept to reproduce older results.
+# Deprecated: it moves the character (motion = "actor"), which can stutter.
+# Use virage-camera for new comparisons.
 # One game launch plays five zones in order. Each zone flies about 300 m at 5 m/s
 # (51–60 s): its first half at 12:00, its second half at 22:00, in sunny weather.
 # Settings under [override] apply to every included pass.

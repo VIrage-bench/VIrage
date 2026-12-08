@@ -1002,6 +1002,12 @@ def main():
             )
             print(f"Track {settings.track}: pass {index}/{len(passes)} {name}", flush=True)
         print(expected_duration(passes), flush=True)
+        if any(settings.flight_motion == "actor" for settings in passes):
+            print(
+                'Deprecated: motion = "actor" moves the character and can stutter. '
+                'Use motion = "camera" (track virage-camera); see docs/scenarios.md.',
+                flush=True,
+            )
         return record(args, passes)
     except (ValueError, OSError, OverflowError) as error:
         parser.exit(EXIT_CODES["usage"], f"{error}\n")
