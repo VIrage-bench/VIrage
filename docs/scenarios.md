@@ -193,11 +193,13 @@ drive), looking `--look-ahead-m` (60) ahead and `--pitch-deg` (-6) down. It
 refuses a drive too short for the flight asked for.
 
 To get such a drive without driving, sit in a car and press **N** in a session
-with `route_scout`: the character drives on their own along the roads at about
-160 km/h, avoiding traffic and ignoring red lights (`drive 200` in
+with `route_scout`: the character drives on their own at about 160 km/h, to the
+map's waypoint when one is set (the help box says so on arrival), else anywhere
+along the roads, avoiding traffic and ignoring red lights (`drive 200` in
 `commands.txt` sets another speed). Press **M** to record, then **M** and **N**
 again. This uses `TASK_VEHICLE_DRIVE_WANDER`, `SET_DRIVE_TASK_CRUISE_SPEED`,
-`GET_VEHICLE_PED_IS_USING` and `CLEAR_PED_TASKS`. Without them, N says
+`GET_VEHICLE_PED_IS_USING`, `CLEAR_PED_TASKS`, `IS_WAYPOINT_ACTIVE`,
+`_GET_WAYPOINT_COORDS` and `TASK_VEHICLE_DRIVE_TO_COORD`. Without them, N says
 which one is missing.
 
 ~~~powershell

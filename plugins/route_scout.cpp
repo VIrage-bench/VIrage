@@ -3,8 +3,9 @@
 // F9 marks where the player is (marks.jsonl, a beep confirms). M starts recording
 // the camera, M again stops: path-<n>.csv holds where the camera was and where it
 // looked every 0.1 s (a help box shows while it records), for a track's
-// route.path. N makes the character drive the car they sit in on their own, along the
-// roads at about 160 km/h, N again gives the wheel back: record that drive with M
+// route.path. N makes the character drive the car they sit in on their own at about
+// 160 km/h, to the map's waypoint when one is set, else anywhere along the roads; N again
+// gives the wheel back: record that drive with M
 // for path_tool.py fly. status.json
 // says where the player is now, about twice a second. A helper appends lines
 // to commands.txt, read as they arrive:
@@ -42,6 +43,7 @@ const char* required_natives[] = {
 // N: the game's own driver on the roads. Optional: without them N says so.
 const char* drive_natives[] = {
     "GET_VEHICLE_PED_IS_USING", "TASK_VEHICLE_DRIVE_WANDER", "SET_DRIVE_TASK_CRUISE_SPEED", "CLEAR_PED_TASKS",
+    "IS_WAYPOINT_ACTIVE", "_GET_WAYPOINT_COORDS", "TASK_VEHICLE_DRIVE_TO_COORD",
 };
 // Avoid cars, swerve around them and ignore red lights (the game's driving-style flags).
 constexpr std::uint32_t fast_driving_style = 786468;
@@ -107,6 +109,8 @@ struct Scout {
     bool m_down = false;
     bool n_down = false;
     bool driving = false;
+    bool to_waypoint = false;
+    N::Vec3 destination{};
     std::FILE* recording = nullptr;
     std::string recording_name;
     std::uint64_t recording_notice = 0;
@@ -207,11 +211,23 @@ struct Scout {
         }
         release();
         const auto speed = std::clamp(kmh, 20.0f, 300.0f) / 3.6f;
-        N::TASK::TASK_VEHICLE_DRIVE_WANDER(ped, vehicle, speed, fast_driving_style, false);
+        to_waypoint = N::HUD::IS_WAYPOINT_ACTIVE();
+        std::string where = "along the roads";
+        if (to_waypoint) {
+            destination = N::MAP::_GET_WAYPOINT_COORDS();
+            const auto p = N::ENTITY::GET_ENTITY_COORDS(ped, true);
+            const auto km = std::hypot(destination.x - p.x, destination.y - p.y) / 1000.0f;
+            char text[64];
+            std::snprintf(text, sizeof text, "to the waypoint (%.1f km)", km);
+            where = text;
+            N::TASK::TASK_VEHICLE_DRIVE_TO_COORD(ped, vehicle, destination, speed, 1, 0, fast_driving_style, 20.0f, -1.0f);
+        } else {
+            N::TASK::TASK_VEHICLE_DRIVE_WANDER(ped, vehicle, speed, fast_driving_style, false);
+        }
         N::TASK::SET_DRIVE_TASK_CRUISE_SPEED(ped, speed);
         driving = true;
-        notice("Driving on its own at " + std::to_string(static_cast<int>(kmh)) + " km/h: M records, N stops", 6000);
-        log(("drive at " + std::to_string(static_cast<int>(kmh)) + " km/h").c_str());
+        notice("Driving " + where + " at " + std::to_string(static_cast<int>(kmh)) + " km/h: M records, N stops", 6000);
+        log(("drive " + where + " at " + std::to_string(static_cast<int>(kmh)) + " km/h").c_str());
     }
 
     void sample_camera() {
@@ -357,6 +373,14 @@ struct Scout {
         const bool n = (GetAsyncKeyState('N') & 0x8000) != 0;
         if (n && !n_down) toggle_drive();
         n_down = n;
+        if (driving && to_waypoint) {
+            const auto p = N::ENTITY::GET_ENTITY_COORDS(ped, true);
+            if (std::hypot(destination.x - p.x, destination.y - p.y) < 40.0f) {
+                to_waypoint = false;
+                notice("Arrived at the waypoint: M stops recording, N gives the wheel back", 8000);
+                log("drive arrived at the waypoint");
+            }
+        }
         sample_camera();
         if (hovering) {
             N::ENTITY::FREEZE_ENTITY_POSITION(ped, true);
