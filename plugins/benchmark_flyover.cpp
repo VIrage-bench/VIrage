@@ -25,8 +25,109 @@ const char* actor_natives[] = {"GET_ENTITY_HEIGHT_ABOVE_GROUND", "IS_PED_IN_ANY_
     "SET_ENTITY_COORDS_NO_OFFSET", "SET_ENTITY_ROTATION", "SET_ENTITY_VELOCITY", "SET_PED_GRAVITY",
     "SET_ENTITY_HAS_GRAVITY", "SET_ENTITY_HEADING", "SET_CONTROL_VALUE_NEXT_FRAME",
     "GET_FINAL_RENDERED_CAM_ROT"};
+const char* script_camera_natives[] = {"CREATE_CAMERA_WITH_PARAMS", "ATTACH_CAM_TO_ENTITY",
+    "SET_CAM_ROT", "SET_CAM_ACTIVE", "RENDER_SCRIPT_CAMS", "DESTROY_CAM"};
+// Camera motion places the camera itself, hides the character it leaves behind and
+// moves the world's focus (streaming and population) with the camera.
+const char* camera_motion_natives[] = {"SET_CAM_COORD", "SET_ENTITY_VISIBLE", "SET_FOCUS_POS_AND_VEL",
+    "CLEAR_FOCUS", "GET_FINAL_RENDERED_CAM_ROT"};
 
 using namespace benchmark_route;
+
+// The idea of driving the rendered camera from the benchmark, instead of steering the
+// game's own camera, comes from GTAVI-Bench (https://github.com/Kiloutre/GTAVI-Bench).
+// GTAVI-Bench switches off the game's camera update and writes the camera into the
+// game's memory from its own thread. VIrage does it through ScriptHook instead, with a
+// scripted camera: held to the actor in actor motion, or flown along the route by itself
+// in camera motion, where nothing else moves. No GTAVI-Bench code is used.
+constexpr std::uint32_t joaat(const char* text) {
+    std::uint32_t hash = 0;
+    for (; *text; ++text) {
+        const char c = *text >= 'A' && *text <= 'Z' ? *text + 32 : *text;
+        hash += static_cast<unsigned char>(c);
+        hash += hash << 10;
+        hash ^= hash >> 6;
+    }
+    hash += hash << 3;
+    hash ^= hash >> 11;
+    hash += hash << 15;
+    return hash;
+}
+
+class ScriptCamera {
+public:
+    // Behind and a little above the actor, about where the game's own camera sat (2.65 m).
+    static constexpr N::Vec3 offset{0.0f, -2.5f, 0.6f, 0.0f};
+    static constexpr float pitch = -0.12f;  // radians, slightly down, like the game's camera
+    static constexpr float field_of_view = 50.0f;
+
+    // Held behind `ped` when given, else free at `position`, to be moved with place().
+    ScriptCamera(const shvi_entity_ref* ped, N::Vec3 position, float heading) {
+        const auto* api = shvi::api();
+        // A camera belongs to the game script the tick follows. After a script that may
+        // not own one, CREATE_CAMERA_WITH_PARAMS faults; older hosts without the owner
+        // tick (ABI < 1.10) cannot say which ticks are safe, so the flight steers the
+        // game's camera there instead.
+        if (!SHVI_API_HAS(api, script_owner_tick) || !api->script_owner_tick) {
+            reason_ = "script_camera_no_owner_tick_in_host";
+            return;
+        }
+        for (const auto* native : script_camera_natives) {
+            if (!api->native_exists(shvi::sdk::EngineHash(native))) {
+                reason_ = "script_camera_native_missing";
+                return;
+            }
+        }
+        if (!owner_tick()) {
+            reason_ = "script_camera_no_owner_tick";
+            return;
+        }
+        cam_ = N::CAM::CREATE_CAMERA_WITH_PARAMS(joaat("DEFAULT_SCRIPTED_CAMERA"), position,
+                                                 {pitch, 0, heading, 0}, field_of_view, true, 2);
+        if (cam_ <= 0) {
+            cam_ = 0;
+            reason_ = "script_camera_not_created";
+            return;
+        }
+        if (ped) N::CAM::ATTACH_CAM_TO_ENTITY(cam_, *ped, offset, true);
+        else N::CAM::SET_CAM_COORD(cam_, position, false);
+        turn(heading);
+        N::CAM::SET_CAM_ACTIVE(cam_, true);
+        N::CAM::RENDER_SCRIPT_CAMS(true, false, 0, true, false, 0);
+    }
+    ScriptCamera(const ScriptCamera&) = delete;
+    ScriptCamera& operator=(const ScriptCamera&) = delete;
+    ~ScriptCamera() {
+        if (!cam_) return;
+        N::CAM::RENDER_SCRIPT_CAMS(false, false, 0, true, false, 0);
+        if (owner_tick()) N::CAM::DESTROY_CAM(cam_, false);
+    }
+    explicit operator bool() const { return cam_ != 0; }
+    // Why there is no camera: the setup event the flight records.
+    const char* reason() const { return reason_; }
+    void turn(float heading, float look_pitch = pitch) const {
+        N::CAM::SET_CAM_ROT(cam_, {look_pitch, 0, heading, 0}, 2, true);
+    }
+    void place(N::Vec3 position, float heading, float look_pitch = pitch) const {
+        N::CAM::SET_CAM_COORD(cam_, position, false);
+        turn(heading, look_pitch);
+    }
+
+private:
+    // Waits for a tick that follows a script able to own the camera (1 to 2 s, the
+    // host says). False after 10 s without one.
+    static bool owner_tick() {
+        const auto start = GetTickCount64();
+        while (shvi::script_owner_tick() != SHVI_OK) {
+            if (GetTickCount64() - start > 10'000) return false;
+            shvi::wait(0);
+        }
+        return true;
+    }
+
+    std::int32_t cam_ = 0;
+    const char* reason_ = "";
+};
 
 // Actor flight moves the character after the engine's physics jobs. Called from
 // a physics job, SET_ENTITY_COORDS_NO_OFFSET can wait on a semaphore that only
@@ -148,6 +249,21 @@ private:
     bool actor_motion_ = false;
 };
 
+// Camera motion leaves the character at the start: hidden from the flying camera, and the
+// world's focus (streaming, population) moved to the camera. Both are undone after the pass.
+class HiddenPlayer {
+public:
+    explicit HiddenPlayer(shvi_entity_ref ped) : ped_(ped) { N::ENTITY::SET_ENTITY_VISIBLE(ped_, false); }
+    ~HiddenPlayer() {
+        N::STREAMING::CLEAR_FOCUS();
+        N::ENTITY::SET_ENTITY_VISIBLE(ped_, true);
+    }
+    HiddenPlayer(const HiddenPlayer&) = delete;
+    HiddenPlayer& operator=(const HiddenPlayer&) = delete;
+private:
+    shvi_entity_ref ped_;
+};
+
 void set_weather(std::uint32_t weather) {
     N::MISC::SET_WEATHER_TYPE(weather, true, true, false, 0.0f, false, true);
 }
@@ -162,9 +278,9 @@ unsigned current_pass = 1;
 constexpr const char* pass_settings[] = {
     "SCENARIO_SECONDS", "FLIGHT_START", "FLIGHT_END", "FLIGHT_VIA", "FLIGHT_TRACE",
     "FLIGHT_STATIONARY", "FLIGHT_FROM_SPAWN", "FLIGHT_INPUT", "FLIGHT_INPUT_REPOSITION",
-    "FLIGHT_SMOOTH", "FLIGHT_ACTOR", "FLIGHT_HOUR", "FLIGHT_HOUR_AFTER_HALF", "FLIGHT_WEATHER",
+    "FLIGHT_SMOOTH", "FLIGHT_ACTOR", "FLIGHT_CAMERA", "FLIGHT_HOUR", "FLIGHT_HOUR_AFTER_HALF", "FLIGHT_WEATHER",
     "FLIGHT_WEATHER_AFTER_HALF", "FLIGHT_STEP_MS", "FLIGHT_PEDESTRIAN_DENSITY",
-    "FLIGHT_VEHICLE_DENSITY",
+    "FLIGHT_VEHICLE_DENSITY", "FLIGHT_PATH", "FLIGHT_HOUR_CHANGES",
 };
 
 bool use_pass_settings(unsigned index) {
@@ -177,6 +293,29 @@ bool use_pass_settings(unsigned index) {
         SetEnvironmentVariableA(target.c_str(), length ? value : nullptr);
     }
     current_pass = index;
+    return true;
+}
+
+// The hour at set times into the flight (BENCHMARK_FLIGHT_HOUR_CHANGES, "MS:HOUR;MS:HOUR",
+// up to 8, times increasing and inside the flight), instead of once at the half-way
+// checkpoint: 12:00, then 22:00 at 30 s, 12:00 again at 60 s... False when malformed.
+bool read_hour_changes(std::vector<std::pair<unsigned long, int>>& changes, unsigned long flight_ms) {
+    char text[256]{};
+    const auto length = GetEnvironmentVariableA("BENCHMARK_FLIGHT_HOUR_CHANGES", text, sizeof(text));
+    if (length >= sizeof(text)) return false;
+    for (char* cursor = text; *cursor;) {
+        char* end = nullptr;
+        const auto ms = std::strtoul(cursor, &end, 10);
+        if (end == cursor || *end != ':') return false;
+        cursor = end + 1;
+        const auto hour = std::strtoul(cursor, &end, 10);
+        if (end == cursor || hour > 23 || ms == 0 || ms >= flight_ms || changes.size() == 8
+            || (!changes.empty() && ms <= changes.back().first)) return false;
+        changes.emplace_back(ms, static_cast<int>(hour));
+        cursor = end;
+        if (*cursor == ';') ++cursor;
+        else if (*cursor) return false;
+    }
     return true;
 }
 
@@ -194,6 +333,9 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     const auto step_ms = scenario_setting("BENCHMARK_FLIGHT_STEP_MS", 0);
     const bool smooth = scenario_setting("BENCHMARK_FLIGHT_SMOOTH", 0) == 1;
     const bool actor = scenario_setting("BENCHMARK_FLIGHT_ACTOR", 0) == 1;
+    // Camera motion: only a scripted camera flies the route; the character stays frozen
+    // and hidden at the start, and the world's focus follows the camera.
+    const bool camera_motion = !actor && scenario_setting("BENCHMARK_FLIGHT_CAMERA", 0) == 1;
     const bool trace_enabled = scenario_setting("BENCHMARK_FLIGHT_TRACE", 0) == 1;
     const bool stationary = scenario_setting("BENCHMARK_FLIGHT_STATIONARY", 0) == 1;
     const bool input_route = scenario_setting("BENCHMARK_FLIGHT_INPUT", 0) == 1;
@@ -201,8 +343,13 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     const bool observe_only = stationary || input_route;
     N::Vec3 start{}, finish{};
     const auto minimum_step_ms = actor ? 50u : 100u;
-    const bool valid_step = (smooth && step_ms == 0) || (step_ms >= minimum_step_ms && step_ms <= 1000);
+    // Camera motion places the camera on every frame and ignores step_ms.
+    const bool valid_step = camera_motion || (smooth && step_ms == 0)
+        || (step_ms >= minimum_step_ms && step_ms <= 1000);
+    std::vector<std::pair<unsigned long, int>> hour_changes;
     if (seconds < 8 || seconds > 3600 || hour > 23 || hour_after_half > 23 || !valid_step
+        || !read_hour_changes(hour_changes, seconds * 1000ul)
+        || (!hour_changes.empty() && hour_after_half != hour)
         || !route_point("BENCHMARK_FLIGHT_START", start)
         || !route_point("BENCHMARK_FLIGHT_END", finish)) {
         events.emit("error", "invalid_flight_route");
@@ -214,7 +361,24 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         return false;
     }
     points.push_back(finish);
-    for (std::size_t index = 1; index < points.size(); ++index) {
+    // A camera path from the track (camera motion only) replaces the route between start and end:
+    // the camera goes and looks where the path says.
+    char path_file[4096]{};
+    const auto path_length = GetEnvironmentVariableA("BENCHMARK_FLIGHT_PATH", path_file, sizeof(path_file));
+    const bool recorded = path_length > 0;
+    RecordedPath path;
+    if (recorded) {
+        const char* problem = !camera_motion ? "flight_path_needs_camera"
+            : path_length >= sizeof(path_file) ? "flight_path_unreadable" : path.load(path_file);
+        if (!problem && distance(path.start(), start) > position_tolerance) problem = "flight_path_start_mismatch";
+        if (problem) {
+            events.emit("error", problem, start);
+            return false;
+        }
+    }
+    // The pass lasts the whole path; seconds is its duration rounded.
+    const double path_scale = recorded ? path.duration() / seconds : 1.0;
+    for (std::size_t index = 1; !recorded && index < points.size(); ++index) {
         if (distance(points[index - 1], points[index]) <= position_tolerance) {
             events.emit("error", "invalid_flight_route");
             return false;
@@ -223,6 +387,8 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     if ((weather || weather_after_half) && !check_natives(events, weather_natives)) return false;
     if (smooth && !actor && !check_natives(events, smooth_natives)) return false;
     if (actor && !check_natives(events, actor_natives)) return false;
+    if (camera_motion && (!check_natives(events, script_camera_natives)
+                          || !check_natives(events, camera_motion_natives))) return false;
     constexpr unsigned long unset_density = 1001;
     const auto pedestrians = scenario_setting("BENCHMARK_FLIGHT_PEDESTRIAN_DENSITY", unset_density);
     const auto vehicles = scenario_setting("BENCHMARK_FLIGHT_VEHICLE_DENSITY", unset_density);
@@ -238,8 +404,12 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         shvi::wait(0);
     };
     std::vector<std::pair<float, double>> distance_samples;
+    // Actor and camera motion go along the route at a steady speed (by length, not by
+    // segment), so a short segment is not crossed faster than a long one.
+    const bool by_length = actor || camera_motion;
     const auto flight_position = [&](double fraction) {
-        if (actor) {
+        if (recorded) return path.at(std::clamp(fraction, 0.0, 1.0) * path.duration()).position;
+        if (by_length) {
             const auto target = static_cast<float>(std::clamp(fraction, 0.0, 1.0)) * distance_samples.back().first;
             const auto next = std::lower_bound(distance_samples.begin(), distance_samples.end(), target,
                 [](const auto& sample, float value) { return sample.first < value; });
@@ -298,7 +468,7 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         }
     }
     const auto warmup = events.emit("phase", "warmup", from_spawn ? anchor : start);
-    while (events.since(warmup) < (actor ? 14 : 8)) next_tick();
+    while (events.since(warmup) < (by_length ? 14 : 8)) next_tick();
 
     N::Vec3 actual{};
     const auto departure = player_position();
@@ -308,8 +478,8 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     }
     if (!check_position(events, ped, input_reposition ? departure : start, actual)) return false;
     if (actor) frozen->enable_actor_motion();
-    if (from_spawn || actor) points.front() = actual;
-    if (actor) {
+    if (from_spawn || by_length) points.front() = actual;
+    if (by_length) {
         distance_samples.emplace_back(0.0f, 0.0);
         const auto count = (points.size() - 1) * 16;
         auto previous = points.front();
@@ -323,6 +493,7 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         }
     }
     const auto heading_at = [&](double elapsed) {
+        if (recorded) return path.at(elapsed * path_scale).yaw;
         const auto ahead = flight_position(std::min(1.0, (elapsed + 0.6) / seconds));
         const auto behind = flight_position(std::max(0.0, (elapsed - 0.6) / seconds));
         return std::atan2(behind.x - ahead.x, ahead.y - behind.y);
@@ -348,10 +519,38 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     const auto face_route = [&](float heading) {
         N::ENTITY::SET_ENTITY_HEADING(ped, heading < 0 ? heading + 2 * std::numbers::pi_v<float> : heading);
     };
+    std::optional<ScriptCamera> script_camera;
     if (actor) {
         N::ENTITY::SET_ENTITY_ROTATION(ped, {0, 0, 0, 0}, 0, false);
         const auto initial_heading = heading_at(0);
         face_route(initial_heading);
+        script_camera.emplace(&ped, player_position(), initial_heading);
+        if (!*script_camera) {
+            events.emit("setup", script_camera->reason(), actual);
+            script_camera.reset();
+        }
+    }
+    // Camera motion: the camera flies where the actor's eyes would be, or where the
+    // recorded camera was.
+    const auto eye = [&](N::Vec3 point) {
+        return recorded ? point : N::Vec3{point.x, point.y, point.z + 0.6f, 0};
+    };
+    const auto look_pitch = [&](double elapsed) {
+        return recorded ? path.at(elapsed * path_scale).pitch : ScriptCamera::pitch;
+    };
+    std::optional<HiddenPlayer> hidden;
+    if (camera_motion) {
+        script_camera.emplace(nullptr, eye(flight_position(0)), heading_at(0));
+        if (*script_camera) script_camera->turn(heading_at(0), look_pitch(0));
+        if (!*script_camera) {
+            events.emit("error", script_camera->reason(), actual);
+            return false;
+        }
+        hidden.emplace(ped);
+        N::STREAMING::SET_FOCUS_POS_AND_VEL(flight_position(0), {0, 0, 0, 0});
+    }
+    if (actor && !script_camera) {
+        const auto initial_heading = heading_at(0);
         const auto aligning = ticks();
         // Before the flight the camera may start far off the route. At the game's
         // frame rate the look input turns it slowly, so give it a full stick and time.
@@ -450,6 +649,57 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         return true;
     };
     if (actor && !sample_actor(0)) return false;
+    ScenarioFile camera_log(camera_motion ? _fsopen(pass_file("flight-camera.csv").c_str(), "wb", _SH_DENYNO) : nullptr, &std::fclose);
+    if (camera_motion && !camera_log) {
+        events.emit("error", "camera_telemetry_unavailable");
+        return false;
+    }
+    if (camera_log) std::fputs("seconds,x,y,z,route_error_m,route_yaw_deg,camera_yaw,camera_yaw_error\n", camera_log.get());
+    N::Vec3 camera_point = eye(flight_position(0));
+    N::Vec3 previous_camera_point = camera_point;
+    double off_route_since = -1;
+    // Where the camera is placed, by the real time since the flight began: every frame
+    // shows the route at the moment it is drawn, whatever the frame times.
+    const auto place_camera = [&](double elapsed) {
+        const auto point = flight_position(elapsed / seconds);
+        const auto ahead = flight_position(std::min(1.0, (elapsed + 0.5) / seconds));
+        previous_camera_point = camera_point;
+        camera_point = eye(point);
+        script_camera->place(camera_point, heading_at(elapsed), look_pitch(elapsed));
+        N::STREAMING::SET_FOCUS_POS_AND_VEL(point, {(ahead.x - point.x) * 2, (ahead.y - point.y) * 2,
+                                                    (ahead.z - point.z) * 2, 0});
+    };
+    // Once a second: the rendered camera against where it was placed and against the
+    // route's direction. The rendered frame can still show the place before this one: after
+    // a freeze of several seconds that is far behind, so either place counts. Off the route,
+    // it is checked again every 0.1 s, and only a camera off the route for a whole second
+    // fails the pass (the frames after a freeze catch up). The view may lag by as much as
+    // the route covers in a quarter of a second, and at least 6 m: 12.5 m at 180 km/h,
+    // where the frame on screen is often one script tick behind.
+    const auto sample_camera = [&](double elapsed, double& next) {
+        actual = N::CAM::GET_FINAL_RENDERED_CAM_COORD();
+        const auto route_error = std::min(distance(camera_point, actual), distance(previous_camera_point, actual));
+        const auto tolerance = std::max(actor_route_tolerance,
+            distance(flight_position(std::max(0.0, elapsed - 0.25) / seconds), flight_position(elapsed / seconds)));
+        const auto heading = heading_at(elapsed) * rad_to_deg;
+        const auto camera_heading = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2).z * rad_to_deg;
+        const auto camera_error = std::abs(std::remainder(camera_heading - heading, 360.0f));
+        std::fprintf(camera_log.get(), "%.3f,%.4f,%.4f,%.4f,%.2f,%.2f,%.2f,%.2f\n", elapsed, actual.x, actual.y,
+                     actual.z, route_error, heading, camera_heading, camera_error);
+        std::fflush(camera_log.get());
+        if (N::CAM::IS_SCREEN_FADED_IN() && usable(actual) && route_error <= tolerance) {
+            off_route_since = -1;
+            next = elapsed + 1;
+            return true;
+        }
+        if (off_route_since < 0) off_route_since = elapsed;
+        if (elapsed - off_route_since < 1.0) {
+            next = elapsed + 0.1;
+            return true;
+        }
+        events.emit("error", "camera_not_on_route", usable(actual) ? actual : N::Vec3{});
+        return false;
+    };
     ScenarioFile trace(trace_enabled ? _fsopen(pass_file("flight-native.csv").c_str(), "wb", _SH_DENYNO) : nullptr, &std::fclose);
     if (trace) std::fputs("qpc_ticks,event,x,y,z,thread_id\n", trace.get());
     const auto trace_at = [&](const char* event, N::Vec3 point, long long stamp, DWORD thread) {
@@ -469,7 +719,8 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             const auto heading = heading_at(elapsed);
             face_route(heading);
             if (!state_off) N::ENTITY::SET_ENTITY_COLLISION(ped, false, false, true);
-            steer_camera(heading);
+            if (script_camera) script_camera->turn(heading);
+            else steer_camera(heading);
             deferred_ped = ped;
             deferred_route_position = [](const void* context) {
                 return (*static_cast<const decltype(position_at_execution)*>(context))();
@@ -499,10 +750,32 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         trace_move("move_returned", point);
         return true;
     };
+    // The hour the clock must show: set at the half-way checkpoint (hour_after_half), or at
+    // each of the hour changes.
+    int expected_hour = static_cast<int>(hour);
+    bool hour_set = false;
+    std::size_t next_hour_change = 0;
+    const auto set_hour = [&](int value) {
+        N::CLOCK::SET_CLOCK_TIME(value, 0, 0, false);
+        expected_hour = value;
+        hour_set = true;
+    };
+    const bool half_change = hour_after_half != hour || weather_after_half;
     for (int section = 1; section <= 4; ++section) {
         const double checkpoint = section * seconds / 4.0;
         auto elapsed = events.since(flight);
         while (elapsed < checkpoint) {
+            while (next_hour_change < hour_changes.size() && elapsed * 1000 >= hour_changes[next_hour_change].first)
+                set_hour(hour_changes[next_hour_change++].second);
+            if (camera_motion) {
+                place_camera(elapsed);
+                if (elapsed >= next_sample) {
+                    if (!sample_camera(elapsed, next_sample)) return false;
+                }
+                next_tick();
+                elapsed = events.since(flight);
+                continue;
+            }
             if (input_route && elapsed >= next_sample) {
                 const auto position = player_position();
                 if (usable(position)) {
@@ -538,8 +811,9 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         // The actor is placed from the post-physics callback, where the route is at the time
         // it runs: at a low frame rate that is past the checkpoint, so check where it was put.
         const auto point = observe_only ? player_position()
-            : actor ? deferred_point : flight_position(checkpoint / seconds);
-        if (!observe_only && !actor) {
+            : actor ? deferred_point
+            : camera_motion ? camera_point : flight_position(checkpoint / seconds);
+        if (!observe_only && !actor && !camera_motion) {
             if (!can_move_player(ped)) {
                 events.emit("error", "player_or_camera_unavailable_at_checkpoint", player_position());
                 return false;
@@ -547,25 +821,34 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             if (!step_player(point, 0)) return false;
         }
         next_move = events.since(flight) + movement_interval;
+        // The camera keeps flying through the checkpoint: a frame without a new place
+        // would show as a stop.
+        if (camera_motion) place_camera(events.since(flight));
         next_tick();
         if (stationary) actual = point;
-        else if (!check_position(events, ped, point, actual)) return false;
+        else if (camera_motion) {
+            // The same check as every second of the flight, the camera still flying: here
+            // it would stop for as long as it waits, and at 180 km/h the frame on screen is
+            // already a few metres behind the place just set.
+            if (!sample_camera(events.since(flight), next_sample)) return false;
+        } else if (!check_position(events, ped, point, actual)) return false;
         if (actor && !sample_actor(checkpoint)) return false;
         if (input_route && travelled < 2.0f) {
             events.emit("error", "input_route_player_did_not_move", actual);
             return false;
         }
         travelled = 0;
-        if (section == 2 && (hour_after_half != hour || weather_after_half)) {
-            if (hour_after_half != hour) N::CLOCK::SET_CLOCK_TIME(static_cast<int>(hour_after_half), 0, 0, false);
+        if (section == 2 && half_change) {
+            if (hour_after_half != hour) set_hour(static_cast<int>(hour_after_half));
             if (weather_after_half) {
                 weather = weather_after_half;
                 set_weather(weather);
             }
+            if (camera_motion) place_camera(events.since(flight));
             next_tick();
         }
         const auto current_hour = N::CLOCK::GET_CLOCK_HOURS();
-        if (section == 2 && hour_after_half != hour && current_hour != static_cast<int>(hour_after_half)) {
+        if (hour_set && current_hour != expected_hour) {
             events.emit("error", "flight_clock_readback_mismatch", actual, 0, current_hour);
             return false;
         }

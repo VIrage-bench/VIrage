@@ -64,6 +64,8 @@ ScriptHook does not provide that native.
 | `pass_setting_too_long` | A pass setting is too long to be read |
 | `invalid_duration` | Duration outside 8 to 3600 s (lighting) |
 | `invalid_flight_route` | Duration, hour, step, start or end is invalid, or two route points coincide |
+| `flight_path_unreadable`, `flight_path_invalid` | The camera path the runner wrote from the track cannot be opened, or is not a list of later samples of six numbers (2 to 36000) |
+| `flight_path_needs_camera`, `flight_path_start_mismatch` | A camera path in a pass that is not in camera motion, or whose first sample is not the pass start |
 | `invalid_flight_waypoint` | A waypoint cannot be read |
 | `aircraft_invalid_route` | The aircraft route cannot be read |
 | `aircraft_start_too_far_from_save` | The route starts more than 180 m from where the save loads |
@@ -85,6 +87,7 @@ ScriptHook does not provide that native.
 | `actor_start_teleport_unverified` | The character did not reach the start of the pass |
 | `input_route_departure_mismatch` | An input route did not start where requested |
 | `flight_camera_initial_alignment_failed` | The camera could not be turned along the route within 60 s |
+| `script_camera_no_owner_tick_in_host`, `script_camera_native_missing`, `script_camera_no_owner_tick`, `script_camera_not_created` | Camera mode: the scripted camera could not be created (ScriptHook older than ABI 1.10, a camera native missing from the table, or no owner tick within 10 s). In actor mode the same names are only `setup` events |
 | `aircraft_spawn_task_unavailable` | The aircraft could not be requested |
 | `aircraft_not_found` | The requested aircraft did not appear |
 | `aircraft_boarding_failed` | The character did not get in |
@@ -103,6 +106,8 @@ ScriptHook does not provide that native.
 | `actor_in_vehicle_or_unavailable` | The character is in a vehicle or gone |
 | `actor_altitude_outside_bounds` | Less than 3 m or more than 30 m above ground |
 | `actor_camera_or_route_unverified` | Screen faded, camera too far, or too far off the route |
+| `camera_telemetry_unavailable` | Camera mode: the flight telemetry file cannot be written |
+| `camera_not_on_route` | Camera mode: the rendered view stayed farther from where it was placed than the route covers in 0.25 s (at least 6 m; 12.5 m at 180 km/h) for a whole second, checked every second of the flight and at each quarter (a freeze alone does not count) |
 | `input_route_player_did_not_move` | An input route moved less than 2 m in a quarter |
 | `flight_clock_readback_mismatch`, `clock_readback_mismatch` | The game clock is not the requested hour |
 | `viewpoint_changed` | The character or view moved during a lighting capture |

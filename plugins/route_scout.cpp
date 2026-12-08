@@ -1,6 +1,12 @@
 // Route scout: helps author a track by playing.
 //
-// F9 marks where the player is (marks.jsonl, a beep confirms). status.json
+// F9 marks where the player is (marks.jsonl, a beep confirms). M starts recording
+// the camera, M again stops: path-<n>.csv holds where the camera was and where it
+// looked every 0.1 s (a help box shows while it records), raw material that
+// path_tool.py cleans into a track's [path]. N makes the character drive the car they
+// sit in on their own at about 160 km/h, to the map's waypoint when one is set, else
+// anywhere along the roads; N again gives the wheel back: record that drive with M for
+// path_tool.py fly. status.json
 // says where the player is now, about twice a second. A helper appends lines
 // to commands.txt, read as they arrive:
 //   tp X Y Z [HEADING_DEG]     the game's own teleport, on foot
@@ -11,7 +17,11 @@
 //   free                       let go: gravity, collision, movement back
 //   time HOUR                  set the clock
 //   weather sunny|overcast|fog
-// Files live in BENCHMARK_SCOUT_DIR (else the current folder).
+//   drive [KMH]                drive on their own (N), at KMH (default 160)
+// Files live in BENCHMARK_SCOUT_DIR, else in a scout folder next to ScriptHook's
+// plugins folder (<ScriptHook>\scout): the game's current folder can be read-only.
+// What the scout does also goes to shvi.log and, with ScriptHook ABI 1.8 or later,
+// to the game's help box at the top left.
 #include "benchmark_scene.hpp"
 
 #include <algorithm>
@@ -30,15 +40,50 @@ const char* required_natives[] = {
     "GET_FINAL_RENDERED_CAM_ROT", "IS_PED_IN_ANY_VEHICLE", "SET_CONTROL_VALUE_NEXT_FRAME",
     "IS_SCREEN_FADED_IN",
 };
+// N: the game's own driver on the roads. Optional: without them N says so.
+const char* drive_natives[] = {
+    "GET_VEHICLE_PED_IS_USING", "TASK_VEHICLE_DRIVE_WANDER", "SET_DRIVE_TASK_CRUISE_SPEED", "CLEAR_PED_TASKS",
+    "IS_WAYPOINT_ACTIVE", "_GET_WAYPOINT_COORDS", "TASK_VEHICLE_DRIVE_TO_COORD",
+};
+// Avoid cars, swerve around them and ignore red lights (the game's driving-style flags).
+constexpr std::uint32_t fast_driving_style = 786468;
 constexpr float rad_to_deg = 180.0f / std::numbers::pi_v<float>;
 constexpr unsigned input_look_lr = 0xA987235F;
 
 std::string folder() {
     char path[1024]{};
     const auto length = GetEnvironmentVariableA("BENCHMARK_SCOUT_DIR", path, sizeof(path));
-    std::string dir = length && length < sizeof(path) ? path : ".";
+    std::string dir = length && length < sizeof(path) ? path : "";
+    if (dir.empty()) {
+        HMODULE self{};
+        char module[MAX_PATH]{};
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCSTR>(&folder), &self)
+            && GetModuleFileNameA(self, module, MAX_PATH) < MAX_PATH) {
+            dir = module;
+            dir.resize(dir.find_last_of("\\/"));      // <ScriptHook>\plugins
+            dir.resize(dir.find_last_of("\\/") + 1);  // <ScriptHook>\ (backslash kept)
+            dir += "scout";
+            CreateDirectoryA(dir.c_str(), nullptr);
+        } else {
+            dir = ".";
+        }
+    }
     if (dir.back() != '\\' && dir.back() != '/') dir += '\\';
     return dir;
+}
+
+// The game's help box (ABI 1.8 and later); -1 keeps it until cleared. Older hosts: nothing.
+std::uint64_t notice(const std::string& text, std::int32_t duration_ms) {
+    std::uint64_t id = 0;
+    const auto* api = shvi::api();
+    if (SHVI_API_HAS(api, hud_help_clear) && api->hud_help_show) api->hud_help_show(text.c_str(), duration_ms, &id);
+    return id;
+}
+
+void clear_notice(std::uint64_t id) {
+    const auto* api = shvi::api();
+    if (id && SHVI_API_HAS(api, hud_help_clear) && api->hud_help_clear) api->hud_help_clear(id);
 }
 
 float heading_deg(shvi_entity_ref ped) {
@@ -61,12 +106,23 @@ struct Scout {
     std::size_t command_offset = 0;
     int marks = 0;
     bool f9_down = false;
+    bool m_down = false;
+    bool n_down = false;
+    bool driving = false;
+    bool to_waypoint = false;
+    N::Vec3 destination{};
+    std::FILE* recording = nullptr;
+    std::string recording_name;
+    std::uint64_t recording_notice = 0;
+    long long recording_start = 0;
+    long long next_sample = 0;
     long long next_status = 0;
     long long frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
 
     double seconds_since(long long start) const { return static_cast<double>(ticks() - start) / frequency; }
 
     void log(const char* line) {
+        shvi::api()->log((std::string("route_scout: ") + line).c_str());
         if (auto* file = std::fopen((dir + "scout.log").c_str(), "ab")) {
             std::fprintf(file, "%s\n", line);
             std::fclose(file);
@@ -99,6 +155,90 @@ struct Scout {
         }
         MessageBeep(MB_OK);
         log(("marked " + line).c_str());
+    }
+
+    // M: start or stop recording the rendered camera into the next free path-<n>.csv.
+    void toggle_recording() {
+        if (recording) {
+            std::fclose(recording);
+            recording = nullptr;
+            MessageBeep(MB_OK);
+            clear_notice(recording_notice);
+            recording_notice = 0;
+            notice("Camera saved: " + recording_name, 5000);
+            log(("recording stopped: " + dir + recording_name).c_str());
+            return;
+        }
+        std::string name;
+        for (int number = 1; number < 1000; ++number) {
+            recording_name = "path-" + std::to_string(number) + ".csv";
+            name = dir + recording_name;
+            if (GetFileAttributesA(name.c_str()) == INVALID_FILE_ATTRIBUTES) break;
+        }
+        recording = std::fopen(name.c_str(), "wb");
+        if (!recording) {
+            notice("Cannot record: " + name + " cannot be written", 8000);
+            log(("recording: cannot write " + name).c_str());
+            return;
+        }
+        std::fputs("seconds,x,y,z,pitch_deg,yaw_deg\n", recording);
+        recording_start = ticks();
+        next_sample = recording_start;
+        MessageBeep(MB_ICONASTERISK);
+        recording_notice = notice("Recording the camera (" + recording_name + "): M to stop", -1);
+        log(("recording to " + name).c_str());
+    }
+
+    // N: the character drives the car they sit in along the roads, or stops doing so.
+    void toggle_drive(float kmh = 160) {
+        for (const auto* native : drive_natives) {
+            if (!shvi::api()->native_exists(shvi::sdk::EngineHash(native))) {
+                notice(std::string("Cannot drive: this ScriptHook lacks ") + native, 8000);
+                return;
+            }
+        }
+        if (driving) {
+            N::TASK::CLEAR_PED_TASKS(ped, false, false);
+            driving = false;
+            notice("Driving: the wheel is yours again", 4000);
+            log("drive stopped");
+            return;
+        }
+        const auto vehicle = N::PED::GET_VEHICLE_PED_IS_USING(ped, false);
+        if (!N::PED::IS_PED_IN_ANY_VEHICLE(ped, false, false, false) || !(vehicle.lo || vehicle.hi)) {
+            notice("Get in a car first, then press N", 5000);
+            return;
+        }
+        release();
+        const auto speed = std::clamp(kmh, 20.0f, 300.0f) / 3.6f;
+        to_waypoint = N::HUD::IS_WAYPOINT_ACTIVE();
+        std::string where = "along the roads";
+        if (to_waypoint) {
+            destination = N::MAP::_GET_WAYPOINT_COORDS();
+            const auto p = N::ENTITY::GET_ENTITY_COORDS(ped, true);
+            const auto km = std::hypot(destination.x - p.x, destination.y - p.y) / 1000.0f;
+            char text[64];
+            std::snprintf(text, sizeof text, "to the waypoint (%.1f km)", km);
+            where = text;
+            N::TASK::TASK_VEHICLE_DRIVE_TO_COORD(ped, vehicle, destination, speed, 1, 0, fast_driving_style, 20.0f, -1.0f);
+        } else {
+            N::TASK::TASK_VEHICLE_DRIVE_WANDER(ped, vehicle, speed, fast_driving_style, false);
+        }
+        N::TASK::SET_DRIVE_TASK_CRUISE_SPEED(ped, speed);
+        driving = true;
+        notice("Driving " + where + " at " + std::to_string(static_cast<int>(kmh)) + " km/h: M records, N stops", 6000);
+        log(("drive " + where + " at " + std::to_string(static_cast<int>(kmh)) + " km/h").c_str());
+    }
+
+    void sample_camera() {
+        if (!recording || ticks() < next_sample) return;
+        next_sample = ticks() + frequency / 10;
+        const auto p = N::CAM::GET_FINAL_RENDERED_CAM_COORD();
+        const auto r = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2);
+        if (!usable(p) || !std::isfinite(r.x) || !std::isfinite(r.z)) return;
+        std::fprintf(recording, "%.3f,%.4f,%.4f,%.4f,%.3f,%.3f\n", seconds_since(recording_start), p.x, p.y,
+                     p.z, r.x * rad_to_deg, r.z * rad_to_deg);
+        std::fflush(recording);
     }
 
     void status() {
@@ -178,6 +318,11 @@ struct Scout {
             if (verb == "tp") teleport({x, y, z}, h); else hover({x, y, z}, h);
         } else if (verb == "look") {
             if (words >> h) look(h);
+        } else if (verb == "drive") {
+            float kmh = 160;
+            words >> kmh;
+            if (driving) toggle_drive();
+            toggle_drive(kmh);
         } else if (verb == "free") {
             release();
         } else if (verb == "time") {
@@ -222,6 +367,21 @@ struct Scout {
         const bool down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
         if (down && !f9_down) mark();
         f9_down = down;
+        const bool m = (GetAsyncKeyState('M') & 0x8000) != 0;
+        if (m && !m_down) toggle_recording();
+        m_down = m;
+        const bool n = (GetAsyncKeyState('N') & 0x8000) != 0;
+        if (n && !n_down) toggle_drive();
+        n_down = n;
+        if (driving && to_waypoint) {
+            const auto p = N::ENTITY::GET_ENTITY_COORDS(ped, true);
+            if (std::hypot(destination.x - p.x, destination.y - p.y) < 40.0f) {
+                to_waypoint = false;
+                notice("Arrived at the waypoint: M stops recording, N gives the wheel back", 8000);
+                log("drive arrived at the waypoint");
+            }
+        }
+        sample_camera();
         if (hovering) {
             N::ENTITY::FREEZE_ENTITY_POSITION(ped, true);
             N::ENTITY::SET_ENTITY_VELOCITY(ped, {0, 0, 0, 0});
@@ -251,7 +411,8 @@ void run_scout(void*) {
         scout.command_offset = static_cast<std::size_t>(std::ftell(file));
         std::fclose(file);
     }
-    scout.log("ready: F9 marks the player's position");
+    scout.log(("ready: F9 marks the player's position, M records the camera; files in " + scout.dir).c_str());
+    notice("Route scout: F9 marks a point, M records the camera, N drives on its own", 6000);
     for (;;) {
         const auto current = N::PLAYER::PLAYER_PED_ID();
         if (current.lo || current.hi) scout.ped = current;
@@ -263,7 +424,10 @@ void run_scout(void*) {
 }  // namespace
 
 extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
-    if (!shvi_api_compatible(api) || !SHVI_API_HAS(api, native_exists)) return SHVI_E_ABI_MISMATCH;
+    // The scout uses nothing newer than ABI 1.7, so it also loads next to a player's own,
+    // older ScriptHook (a smaller api table): same major version, and the calls it makes.
+    if (!api || api->abi_major != SHVI_ABI_MAJOR || !SHVI_API_HAS(api, native_exists)
+        || !SHVI_API_HAS(api, script_register)) return SHVI_E_ABI_MISMATCH;
     shvi::api() = api;
     return api->script_register(SHVI_THIS_MODULE, run_scout, nullptr);
 }

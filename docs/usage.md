@@ -27,19 +27,34 @@ uv run --locked python record.py --track virage-reference --executable 'D:\Victo
 ~~~
 
 A track file supplies the route and measurement conditions. `virage-reference`
-is the common baseline; `atlantic` and `atlantic-day-night` fly a single
-longer route. See [track configuration](scenarios.md).
+is the common baseline (the camera flies alone over six zones); `atlantic` and
+`atlantic-day-night` fly a single longer route. See [track configuration](scenarios.md).
 
 ## How long a run takes
 
-`virage-reference` takes about 8 minutes from launch to the report: about
-80 s to load, then for each of the five zones about 20 s to get there and warm
-up and 51 to 60 s of measured flight (just under 5 minutes in all). A first
+`virage-reference` takes about 11 minutes from launch to the report: about
+80 s to load, then for each zone about 20 s to get there and warm up before
+its measured flight. Four zones fly 51 to 60 s each, the walk through Jason's
+house 46 s and the road at 180 km/h 172 s: about 7½ minutes measured. A first
 launch that still prepares shaders, a slow disk or the wait for the PC to be
 idle make it longer. `record.py` prints the expected duration of the chosen
 track before it starts the game.
 
 Set Victory options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`. Use `--title-arg=VALUE` for title arguments and `--cache` for the derived-data cache. With `--save`, the runner copies and hashes the snapshot and routes Victory to it through `VICTORY_DATA_DIR`. Without it, Victory uses its usual data. The `--victory` shorthand remains supported.
+
+### Record with the Kelvaroq engine
+
+`kelvaroq-engine.exe` takes the same command line as Victory. The runner also sets each `VICTORY_*` input under its `KELVAROQ_*` name, so pass the engine as `--executable` directly. Use the save bundled with Kelvaroq. Add `--title-settings` with the player's Kelvaroq data folder. The runner then copies `settings.ini`, `storage/settings` and the profile settings stored with the saves next to the save copy, as Kelvaroq's launcher does. Without them the game stops on the legal notices.
+
+~~~powershell
+uv run --locked python record.py --track virage-reference `
+    --executable 'C:\Program Files\Kelvaroq\native\kelvaroq-engine.exe' `
+    --game 'D:\Game\game_scarlett_master.exe' `
+    --save 'C:\Program Files\Kelvaroq\native\benchmark\virage\save\7952987A\saves' `
+    --title-settings "$env:LOCALAPPDATA\Kelvaroq\data\7952987A"
+~~~
+
+Kelvaroq's own launcher stops a run after about 30 s without a new event. That cuts the 172-second fast drive short, so run a complete `virage-reference` capture through `record.py`.
 
 The runner waits for two background-load samples below the limits. A breach during capture marks the run `contaminated`. Defaults are 15% total CPU and 20% for the busiest GPU engine outside Victory. Adjust them with `--max-background-cpu` and `--max-background-gpu`.
 

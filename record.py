@@ -19,9 +19,23 @@ from itertools import pairwise
 from pathlib import Path
 from uuid import uuid4
 
-from track_config import read_track
+from track_config import camera_path_csv, read_track
 
 ROOT = Path(__file__).resolve().parent
+# Settings the runner gives the port, as VICTORY_<NAME> and KELVAROQ_<NAME>.
+# What --title-settings copies next to the save: the game's settings, and the profile's
+# settings kept among the player's saves (the legal notices accepted, the language...).
+TITLE_SETTINGS = ("settings.ini", "storage/settings")
+PROFILE_SETTINGS = "saves/*/*/SettingsProfileSettings~*"
+
+
+def title_settings_files(root):
+    """What --title-settings takes from `root`, as paths relative to it."""
+    names = [Path(name) for name in TITLE_SETTINGS if (root / name).exists()]
+    return names + sorted(path.relative_to(root) for path in root.glob(PROFILE_SETTINGS))
+
+
+PORT_SETTINGS = ("GAME_DIR", "LOAD_DLLS", "DATA_DIR", "CACHE_DIR", "KEYS", "KEYS_FILE")
 TRACKS = ROOT / "tracks"
 
 # Process exit codes and `run.json` `failure.code` values. Hosts rely on them:
@@ -601,6 +615,9 @@ def pass_report(index, settings):
     """What run.json says about one pass before it runs."""
     points = [settings.flight_start, *settings.flight_via, settings.flight_end]
     length = sum(math.dist(a, b) for a, b in pairwise(points))
+    if settings.flight_path is not None:
+        samples = settings.flight_path
+        length = sum(math.dist(a[1:4], b[1:4]) for a, b in pairwise(samples))
     route = {
         "start": settings.flight_start,
         "end": settings.flight_end,
@@ -613,16 +630,29 @@ def pass_report(index, settings):
         value = getattr(settings, f"flight_{setting}")
         if value is not None:
             route[setting] = value
+    if settings.flight_hour_changes:
+        route["hour_changes"] = [list(change) for change in settings.flight_hour_changes]
     if settings.requested_speed_mps is not None:
         route["requested_speed_mps"] = settings.requested_speed_mps
     if settings.densities:
         route.update(settings.densities)
     if settings.flight_motion == "actor":
         route.update(altitude_agl_m=[3, 30], route_tolerance_m=6, checkpoint_tolerance_m=2)
+    elif settings.flight_motion == "camera":
+        route.update(route_tolerance_m=6, checkpoint_tolerance_m=2)
+    if settings.flight_path is not None:
+        route["path"] = {
+            "sha256": hashlib.sha256(camera_path_csv(samples)).hexdigest(),
+            "samples": len(samples),
+        }
     entry = {
         "index": index,
         "name": settings.pass_name,
-        "id": "actor-flyover-v1" if settings.flight_motion == "actor" else "flyover-v4",
+        "id": "camera-path-v1"
+        if settings.flight_path is not None
+        else {"actor": "actor-flyover-v1", "camera": "camera-flyover-v1"}.get(
+            settings.flight_motion, "flyover-v4"
+        ),
         "requested_seconds": settings.seconds,
         "route": route,
     }
@@ -636,8 +666,9 @@ def pass_report(index, settings):
     return entry
 
 
-def pass_environment(index, settings):
-    """The plugin's settings for pass `index`, as BENCHMARK_P<index>_<NAME>."""
+def pass_environment(index, settings, run):
+    """The plugin's settings for pass `index`, as BENCHMARK_P<index>_<NAME>. A camera
+    path from the track is written to `run` for the plugin to read."""
     values = {
         "SCENARIO_SECONDS": settings.seconds,
         "FLIGHT_START": " ".join(map(str, settings.flight_start)),
@@ -648,8 +679,9 @@ def pass_environment(index, settings):
         "FLIGHT_FROM_SPAWN": 0,
         "FLIGHT_INPUT": 0,
         "FLIGHT_INPUT_REPOSITION": 0,
-        "FLIGHT_SMOOTH": int(settings.flight_motion in {"smooth", "actor"}),
+        "FLIGHT_SMOOTH": int(settings.flight_motion in {"smooth", "actor", "camera"}),
         "FLIGHT_ACTOR": int(settings.flight_motion == "actor"),
+        "FLIGHT_CAMERA": int(settings.flight_motion == "camera"),
         "FLIGHT_HOUR": settings.flight_hour,
         "FLIGHT_HOUR_AFTER_HALF": (
             settings.flight_hour
@@ -660,6 +692,14 @@ def pass_environment(index, settings):
         "FLIGHT_WEATHER_AFTER_HALF": FLIGHT_WEATHER.get(settings.flight_weather_after_half, 0),
         "FLIGHT_STEP_MS": settings.flight_step_ms,
     }
+    if settings.flight_hour_changes:
+        values["FLIGHT_HOUR_CHANGES"] = ";".join(
+            f"{round(at * 1000)}:{hour}" for at, hour in settings.flight_hour_changes
+        )
+    if settings.flight_path is not None:
+        path_file = run / f"p{index}-path.csv"
+        path_file.write_bytes(camera_path_csv(settings.flight_path))
+        values["FLIGHT_PATH"] = str(path_file)
     if settings.flight_via:
         values["FLIGHT_VIA"] = ";".join(" ".join(map(str, point)) for point in settings.flight_via)
     for name in ("pedestrian_density", "vehicle_density"):
@@ -694,6 +734,11 @@ def record(args, passes):
     save = args.save.resolve(strict=True) if args.save else None
     if save and (not save.is_dir() or save.name.lower() != "saves"):
         raise ValueError("--save must point to <Victory data>/<title id>/saves")
+    title_settings = args.title_settings.resolve(strict=True) if args.title_settings else None
+    if title_settings and not save:
+        raise ValueError("--title-settings goes with --save")
+    if title_settings and not title_settings_files(title_settings):
+        raise ValueError(f"--title-settings: no game or profile settings in {title_settings}")
     output = args.runs.resolve()
     for source in (path.parent for path in (game_exe, save) if path):
         if output.is_relative_to(source):
@@ -761,6 +806,23 @@ def record(args, passes):
             if tree_digest(copy) != original_hash:
                 raise RuntimeError("Save snapshot changed while being copied")
             report["save_sha256"] = original_hash
+            if title_settings:
+                # The game's and the profile's settings with the save, as Kelvaroq's
+                # launcher does: without them the game opens on its first-launch
+                # screens and the launch input starts a new game.
+                copied = []
+                for name in title_settings_files(title_settings):
+                    source, target = title_settings / name, copy.parent / name
+                    if source.is_dir():
+                        shutil.copytree(source, target, dirs_exist_ok=True)
+                        copied.append((name.as_posix(), tree_digest(target)))
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(source, target)
+                        copied.append((name.as_posix(), digest(target)))
+                report["title_settings_sha256"] = hashlib.sha256(
+                    json.dumps(copied).encode("utf-8")
+                ).hexdigest()
             environment["VICTORY_DATA_DIR"] = str(run / "data")
         shutil.copytree(hook, run / "shvi")
         (run / "shvi/plugins/hello_engine.asi").unlink()
@@ -779,7 +841,7 @@ def record(args, passes):
             BENCHMARK_POST_PHYSICS_TICK="1",
         )
         for index, settings in enumerate(passes, 1):
-            environment.update(pass_environment(index, settings))
+            environment.update(pass_environment(index, settings, run))
         launch_keys = "10:Enter"
         environment.update(VICTORY_CONTROLS="keyboard", VICTORY_KEYS=launch_keys)
         for setting in ("VICTORY_KEYS_FROM", "VICTORY_INPUT_REPLAY"):
@@ -794,6 +856,11 @@ def record(args, passes):
         report["scenario"]["launch_input"] = environment["VICTORY_KEYS"]
         if args.cache:
             environment["VICTORY_CACHE_DIR"] = str(args.cache.resolve())
+        # Kelvaroq's engine takes the same command line and reads the same settings
+        # under its own prefix: set both, so either port runs the track.
+        for name in PORT_SETTINGS:
+            if f"VICTORY_{name}" in environment:
+                environment[f"KELVAROQ_{name}"] = environment[f"VICTORY_{name}"]
         with (
             (run / "load.jsonl").open("w", encoding="utf-8") as load_log,
             (run / "load.stderr.log").open("wb") as load_errors,
@@ -946,6 +1013,12 @@ def main():
         help="Main game executable in the original game directory",
     )
     parser.add_argument("--save", type=Path, help="Optional Victory reference snapshot")
+    parser.add_argument(
+        "--title-settings",
+        type=Path,
+        help="The title's data folder (<data>/<title id>) whose settings.ini and "
+        "storage/settings go next to --save, so the game skips its first-launch screens",
+    )
     parser.add_argument("--tools", type=Path, default=Path("local/tools"))
     parser.add_argument("--runs", type=Path, default=Path("runs"))
     parser.add_argument("--cache", type=Path, help="Override Victory's derived data directory")
@@ -997,6 +1070,12 @@ def main():
             )
             print(f"Track {settings.track}: pass {index}/{len(passes)} {name}", flush=True)
         print(expected_duration(passes), flush=True)
+        if any(settings.flight_motion == "actor" for settings in passes):
+            print(
+                'Deprecated: motion = "actor" moves the character and can stutter. '
+                'Use motion = "camera" (track virage-reference); see docs/scenarios.md.',
+                flush=True,
+            )
         return record(args, passes)
     except (ValueError, OSError, OverflowError) as error:
         parser.exit(EXIT_CODES["usage"], f"{error}\n")

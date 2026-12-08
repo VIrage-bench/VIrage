@@ -24,7 +24,7 @@ Even Better TOML formats TOML files on save, including files in `tracks/`.
 uv sync --locked
 uv run --locked ruff check
 uv run --locked ruff format --check
-uv run --locked python -m py_compile record.py prepare_tools.py track_config.py
+uv run --locked python -m py_compile record.py prepare_tools.py track_config.py path_tool.py
 uv run --locked python record.py --help
 git diff --check
 ~~~

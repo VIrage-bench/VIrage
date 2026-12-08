@@ -37,21 +37,82 @@ def point(value, label):
 
 
 PASS_KEYS = (
-    "name seconds speed_mps hour hour_after_half weather weather_after_half "
+    "name seconds speed_mps hour hour_after_half weather weather_after_half hour_changes "
     "pedestrian_density vehicle_density trace camera_nudge_s"
 )
 # What a track made of other tracks may impose on every pass it includes.
-OVERRIDE_KEYS = "camera_nudge_s pedestrian_density vehicle_density trace"
+OVERRIDE_KEYS = "camera_nudge_s pedestrian_density vehicle_density trace motion"
 
 
-def include_path(parent, name):
-    """`name` as an include gives it: relative to the including file, `.toml` optional."""
+def include_path(parent, name, suffix=".toml"):
+    """`name` as a track gives it: relative to that track, extension optional."""
     if not isinstance(name, str) or not name or "\\" in name:
-        raise ValueError("include.track must be a relative path with forward slashes")
-    target = (parent.parent / name).with_suffix(".toml")
+        raise ValueError("Paths in a track must be relative, with forward slashes")
+    target = (parent.parent / name).with_suffix(suffix)
     if not target.is_file():
-        raise ValueError(f"Included track not found: {target}")
+        raise ValueError(f"File not found: {target}")
     return target.resolve()
+
+
+PATH_COLUMNS = "seconds,x,y,z,pitch_deg,yaw_deg"
+
+
+def check_camera_samples(rows, label):
+    """Camera samples as tuples of seconds, x, y, z, pitch_deg, yaw_deg: 2 to 36000,
+    six finite numbers each, times increasing."""
+    samples = []
+    for number_, row in enumerate(rows, 1):
+        sample = tuple(row) if isinstance(row, list | tuple) else ()
+        if (
+            len(sample) != 6
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in sample)
+            or (samples and sample[0] <= samples[-1][0])
+        ):
+            raise ValueError(f"{label}: sample {number_} is not a later sample of six numbers")
+        samples.append(tuple(float(v) for v in sample))
+    if not 2 <= len(samples) <= 36000:
+        raise ValueError(f"{label}: a path needs 2 to 36000 samples")
+    return samples
+
+
+def read_camera_path(data, label):
+    """The samples of a recording made with route_scout (M): a CSV with the header
+    seconds,x,y,z,pitch_deg,yaw_deg. Only path_tool.py reads recordings; a track holds
+    the cleaned path itself, in its [path] table."""
+    lines = data.decode("utf-8").splitlines()
+    if not lines or lines[0].strip() != PATH_COLUMNS:
+        raise ValueError(f"{label}: expected the header {PATH_COLUMNS}")
+    rows = []
+    for line in lines[1:]:
+        try:
+            rows.append([float(value) for value in line.split(",")])
+        except ValueError:
+            rows.append(None)
+    return check_camera_samples(rows, label)
+
+
+def camera_path_csv(samples):
+    """A track's path as the plugin reads it (BENCHMARK_FLIGHT_PATH), as written."""
+    rows = [PATH_COLUMNS, *(",".join(map(repr, sample)) for sample in samples)]
+    return ("\n".join(rows) + "\n").encode("utf-8")
+
+
+def hour_schedule(value, seconds, name):
+    """`hour_changes`: up to 8 [seconds into the flight, hour] pairs, times increasing
+    and inside the flight. The clock is set to each hour at its time."""
+    label = f"{name}.hour_changes"
+    if not isinstance(value, list) or len(value) > 8:
+        raise ValueError(f"{label} must list up to 8 [seconds, hour] pairs")
+    changes = []
+    for change in value:
+        if not isinstance(change, list) or len(change) != 2:
+            raise ValueError(f"{label} must list [seconds, hour] pairs")
+        at = number(change[0], 1, seconds - 1, f"{label} time")
+        hour = number(change[1], 0, 23, f"{label} hour", integer=True)
+        if changes and at <= changes[-1][0]:
+            raise ValueError(f"{label} times must increase")
+        changes.append((at, hour))
+    return changes
 
 
 def read_track(path, override=None, stack=()):
@@ -68,24 +129,42 @@ def read_track(path, override=None, stack=()):
     source = tomllib.loads(raw.decode("utf-8"))
     if "include" in source:
         return read_composite(path, raw, source, override or {}, (*stack, path))
-    source = table(source, "route start_state passes environment", "track")
+    source = table(source, "route start_state passes environment path", "track")
     route = table(source.get("route"), "motion start waypoints end step_ms", "route")
-    start = point(route.get("start"), "route.start")
-    end = point(route.get("end"), "route.end")
-    vias = route.get("waypoints", [])
-    if not isinstance(vias, list) or len(vias) > 14:
-        raise ValueError("route.waypoints must contain up to 14 points")
-    points = [start, *(point(v, "route waypoint") for v in vias), end]
-    leg_lengths = [math.dist(a, b) for a, b in pairwise(points)]
-    if any(not 2 < length < math.inf for length in leg_lengths):
-        raise ValueError("Consecutive route points must be more than 2 m apart")
-    route_length = sum(leg_lengths)
-    motion = route.get("motion", "actor")
-    if motion not in ("actor", "position", "smooth"):
-        raise ValueError("route.motion must be actor, position or smooth")
-    step = route.get("step_ms", {"actor": 500, "position": 400, "smooth": 250}[motion])
+    # A track made of tracks may fly every route it includes in one mode.
+    override = dict(override or {})
+    motion = override.pop("motion", route.get("motion", "actor"))
+    fingerprint = hashlib.sha256(raw)
+    flight_path = path_seconds = None
+    if "path" in source:
+        # A camera path cleaned by path_tool.py, written in the track itself.
+        if motion != "camera" or {"start", "waypoints", "end"} & route.keys():
+            raise ValueError("[path] needs motion = camera and no start, waypoints or end")
+        rows = table(source["path"], "samples", "path").get("samples", [])
+        flight_path = samples = check_camera_samples(rows, f"{path.name} [path]")
+        path_seconds = samples[-1][0] - samples[0][0]
+        start, end, vias = list(samples[0][1:4]), list(samples[-1][1:4]), []
+        route_length = sum(math.dist(a[1:4], b[1:4]) for a, b in pairwise(samples))
+    else:
+        start = point(route.get("start"), "route.start")
+        end = point(route.get("end"), "route.end")
+        vias = route.get("waypoints", [])
+        if not isinstance(vias, list) or len(vias) > 14:
+            raise ValueError("route.waypoints must contain up to 14 points")
+        points = [start, *(point(v, "route waypoint") for v in vias), end]
+        leg_lengths = [math.dist(a, b) for a, b in pairwise(points)]
+        if any(not 2 < length < math.inf for length in leg_lengths):
+            raise ValueError("Consecutive route points must be more than 2 m apart")
+        route_length = sum(leg_lengths)
+    if motion not in ("actor", "camera", "position", "smooth"):
+        raise ValueError("route.motion must be actor, camera, position or smooth")
+    step = route.get(
+        "step_ms", {"actor": 500, "camera": 500, "position": 400, "smooth": 250}[motion]
+    )
     if not (motion == "smooth" and type(step) is int and step == 0):
-        number(step, 50 if motion == "actor" else 100, 1000, "route.step_ms", integer=True)
+        number(
+            step, 50 if motion in ("actor", "camera") else 100, 1000, "route.step_ms", integer=True
+        )
 
     state = table(source.get("start_state", {}), "position radius_m", "start_state")
     anchor = point(state["position"], "start_state.position") if "position" in state else None
@@ -98,7 +177,7 @@ def read_track(path, override=None, stack=()):
     if not isinstance(passes, list) or not passes:
         raise ValueError("A track must contain at least one [[passes]] entry")
     settings = []
-    fingerprint = hashlib.sha256(raw).hexdigest()
+    fingerprint = fingerprint.hexdigest()
     names = set()
     for entry in passes:
         entry = table(entry, PASS_KEYS, "pass") | (override or {})
@@ -116,7 +195,12 @@ def read_track(path, override=None, stack=()):
         for key in ("weather", "weather_after_half"):
             if key in entry and entry[key] not in WEATHER:
                 raise ValueError(f"{key} must be one of {', '.join(WEATHER)}")
-        if "speed_mps" in entry:
+        if flight_path is not None:
+            if "seconds" in entry or "speed_mps" in entry:
+                raise ValueError(f"{name}: a recorded path sets its own duration")
+            requested_speed = None
+            seconds = number(round(path_seconds), 8, 3600, "[path] duration")
+        elif "speed_mps" in entry:
             if "seconds" in entry:
                 raise ValueError(f"{name}: choose either seconds or speed_mps")
             requested_speed = number(
@@ -126,6 +210,9 @@ def read_track(path, override=None, stack=()):
         else:
             requested_speed = None
             seconds = number(entry.get("seconds", 300), 8, 3600, "seconds", integer=True)
+        hour_changes = hour_schedule(entry.get("hour_changes", []), seconds, name)
+        if hour_changes and "hour_after_half" in entry:
+            raise ValueError(f"{name}: choose either hour_after_half or hour_changes")
         camera_nudge = entry.get("camera_nudge_s")
         if camera_nudge is not None:
             camera_nudge = number(camera_nudge, 5, 600, f"{name}.camera_nudge_s")
@@ -153,11 +240,13 @@ def read_track(path, override=None, stack=()):
                 flight_via=vias,
                 flight_end=end,
                 flight_motion=motion,
+                flight_path=flight_path,
                 flight_step_ms=step,
                 flight_hour=entry.get("hour", 22),
                 flight_hour_after_half=entry.get("hour_after_half"),
                 flight_weather=entry.get("weather"),
                 flight_weather_after_half=entry.get("weather_after_half"),
+                flight_hour_changes=hour_changes,
                 camera_nudge_s=camera_nudge,
                 flight_trace=trace,
             )

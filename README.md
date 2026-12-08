@@ -1,5 +1,10 @@
 <h1 align="center">VIrage</h1>
 <p align="center"><img src="assets/brand/virage-wordmark.png" alt="VIrage" width="520"></p>
+<p align="center">
+  <img src="assets/bench/fast-road.gif" alt="The camera flies a highway into the city at 180 km/h" width="49%">
+  <img src="assets/bench/jason-house.gif" alt="The camera walks through Jason's house" width="49%">
+</p>
+<p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">VIrage reference</a>: a highway at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>Reproducible in-game benchmarks with extensible measurement probes.</strong></p>
 <p align="center">Performance results are easy to share. Comparing them is harder when the scene, route, settings or background load change between runs.</p>
 <p align="center">Built around a recent, widely known retail game, VIrage replays the same tests under recorded conditions, keeps the raw results and lets teams add their own measurements. It gives people and AI tools a shared format for running more tests, spotting regressions and comparing results.</p>
@@ -54,11 +59,12 @@ uv run --locked python record.py --track virage-reference --executable 'D:\Victo
     --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
 ~~~
 
-The VIrage reference flies over five zones in one game launch: about 300 m at
-5 m/s in each, the first half at noon and the second at 22:00. Each zone
+The VIrage reference flies over six zones in one game launch, each
+starting at noon and ending at 22:00: four zones of about 300 m at 5 m/s, a
+walk through Jason's house, then 8.6 km of road at 180 km/h. Each zone
 starts with a teleport, so any save that loads into the open world works; use
-the same save for every run you compare. A full run takes about 8 minutes,
-about 5 of them measured. Results go in `runs/`. See the [installation guide](docs/usage.md)
+the same save for every run you compare. A full run takes about 11 minutes,
+about 7½ of them measured. Results go in `runs/`. See the [installation guide](docs/usage.md)
 for launch options and the [scenario guide](docs/scenarios.md)
 for track options.
 
