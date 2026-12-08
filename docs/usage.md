@@ -28,14 +28,16 @@ uv run --locked python record.py --track virage-camera --executable 'D:\Victory\
 
 A track file supplies the route and measurement conditions. `virage-camera`
 is the common baseline (the camera flies alone); `virage-reference`, the same
-zones in the deprecated actor mode, stays to reproduce older results; `atlantic` and `atlantic-day-night` fly a single
-longer route. See [track configuration](scenarios.md).
+zones in the deprecated actor mode, stays to reproduce older results; `atlantic` and
+`atlantic-day-night` fly a single longer route. See [track configuration](scenarios.md).
 
 ## How long a run takes
 
-`virage-camera` and `virage-reference` take about 8 minutes from launch to the report: about
+`virage-reference` takes about 8 minutes from launch to the report: about
 80 s to load, then for each of the five zones about 20 s to get there and warm
-up and 51 to 60 s of measured flight (just under 5 minutes in all). A first
+up and 51 to 60 s of measured flight (just under 5 minutes in all).
+`virage-camera` adds the two 46-second walks through Jason's house: about
+10 minutes, 6 min 23 s of them measured. A first
 launch that still prepares shaders, a slow disk or the wait for the PC to be
 idle make it longer. `record.py` prints the expected duration of the chosen
 track before it starts the game.

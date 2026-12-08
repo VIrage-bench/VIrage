@@ -107,7 +107,7 @@ ScriptHook does not provide that native.
 | `actor_altitude_outside_bounds` | Less than 3 m or more than 30 m above ground |
 | `actor_camera_or_route_unverified` | Screen faded, camera too far, or too far off the route |
 | `camera_telemetry_unavailable` | Camera mode: the flight telemetry file cannot be written |
-| `camera_not_on_route` | Camera mode: the rendered view is more than 6 m off the route during the flight, or 2 m at a checkpoint |
+| `camera_not_on_route` | Camera mode: the rendered view stayed more than 6 m from where it was placed for a whole second during the flight (a freeze alone does not count), or 2 m at a checkpoint |
 | `input_route_player_did_not_move` | An input route moved less than 2 m in a quarter |
 | `flight_clock_readback_mismatch`, `clock_readback_mismatch` | The game clock is not the requested hour |
 | `viewpoint_changed` | The character or view moved during a lighting capture |

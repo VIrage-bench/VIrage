@@ -646,32 +646,45 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     }
     if (camera_log) std::fputs("seconds,x,y,z,route_error_m,route_yaw_deg,camera_yaw,camera_yaw_error\n", camera_log.get());
     N::Vec3 camera_point = eye(flight_position(0));
+    N::Vec3 previous_camera_point = camera_point;
+    double off_route_since = -1;
     // Where the camera is placed, by the real time since the flight began: every frame
     // shows the route at the moment it is drawn, whatever the frame times.
     const auto place_camera = [&](double elapsed) {
         const auto point = flight_position(elapsed / seconds);
         const auto ahead = flight_position(std::min(1.0, (elapsed + 0.5) / seconds));
+        previous_camera_point = camera_point;
         camera_point = eye(point);
         script_camera->place(camera_point, heading_at(elapsed), look_pitch(elapsed));
         N::STREAMING::SET_FOCUS_POS_AND_VEL(point, {(ahead.x - point.x) * 2, (ahead.y - point.y) * 2,
                                                     (ahead.z - point.z) * 2, 0});
     };
-    // Once a second: the rendered camera against where it was placed (one frame behind at
-    // most) and against the route's direction.
-    const auto sample_camera = [&](double elapsed) {
+    // Once a second: the rendered camera against where it was placed and against the
+    // route's direction. The rendered frame can still show the place before this one: after
+    // a freeze of several seconds that is far behind, so either place counts. Off the route,
+    // it is checked again every 0.1 s, and only a camera off the route for a whole second
+    // fails the pass (the frames after a freeze catch up).
+    const auto sample_camera = [&](double elapsed, double& next) {
         actual = N::CAM::GET_FINAL_RENDERED_CAM_COORD();
-        const auto route_error = distance(camera_point, actual);
+        const auto route_error = std::min(distance(camera_point, actual), distance(previous_camera_point, actual));
         const auto heading = heading_at(elapsed) * rad_to_deg;
         const auto camera_heading = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2).z * rad_to_deg;
         const auto camera_error = std::abs(std::remainder(camera_heading - heading, 360.0f));
         std::fprintf(camera_log.get(), "%.3f,%.4f,%.4f,%.4f,%.2f,%.2f,%.2f,%.2f\n", elapsed, actual.x, actual.y,
                      actual.z, route_error, heading, camera_heading, camera_error);
         std::fflush(camera_log.get());
-        if (!N::CAM::IS_SCREEN_FADED_IN() || !usable(actual) || route_error > actor_route_tolerance) {
-            events.emit("error", "camera_not_on_route", usable(actual) ? actual : N::Vec3{});
-            return false;
+        if (N::CAM::IS_SCREEN_FADED_IN() && usable(actual) && route_error <= actor_route_tolerance) {
+            off_route_since = -1;
+            next = elapsed + 1;
+            return true;
         }
-        return true;
+        if (off_route_since < 0) off_route_since = elapsed;
+        if (elapsed - off_route_since < 1.0) {
+            next = elapsed + 0.1;
+            return true;
+        }
+        events.emit("error", "camera_not_on_route", usable(actual) ? actual : N::Vec3{});
+        return false;
     };
     ScenarioFile trace(trace_enabled ? _fsopen(pass_file("flight-native.csv").c_str(), "wb", _SH_DENYNO) : nullptr, &std::fclose);
     if (trace) std::fputs("qpc_ticks,event,x,y,z,thread_id\n", trace.get());
@@ -730,8 +743,7 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             if (camera_motion) {
                 place_camera(elapsed);
                 if (elapsed >= next_sample) {
-                    if (!sample_camera(elapsed)) return false;
-                    next_sample = elapsed + 1;
+                    if (!sample_camera(elapsed, next_sample)) return false;
                 }
                 next_tick();
                 elapsed = events.since(flight);
