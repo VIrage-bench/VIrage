@@ -148,6 +148,39 @@ both checked in the air. Where the ground drops, the route descends so that
 it stays about 12 m above the ground at both ends; the actor flight stops the
 run outside 3–30 m above ground.
 
+### Record a camera path
+
+For a journey that turns, slows down and looks around, such as a walk through
+a house, record the camera instead of placing points. In a session with
+`route_scout`, press **M** to start, move and look as the run
+should, then press **M** again. The game's help box shows while it records
+(ScriptHook ABI 1.8 or later). `path-<n>.csv` (the next free
+number, in `BENCHMARK_SCOUT_DIR`, else `<ScriptHook>scout`) holds where the camera was and where it
+looked, every 0.1 s: `seconds,x,y,z,pitch_deg,yaw_deg`.
+
+Copy the file next to the zone and name it in the route:
+
+~~~toml
+[route]
+motion = "camera"
+path = "jason-house"   # jason-house.csv, relative to this track
+
+[[passes]]
+name = "noon"
+hour = 12
+weather = "sunny"
+~~~
+
+The camera then replays the recording: its position on a smooth curve through
+the samples, and where it looks averaged over half a second, so the view turns
+gradually even when the mouse moved in jerks. A path needs `motion = "camera"`
+and replaces `start`, `waypoints` and `end`. The pass lasts as long as the
+recording (8 s to 1 hour), so its passes set no `seconds` or `speed_mps`.
+The recording is part of the track's fingerprint and the report records its
+name, hash and sample count; the pass id is `camera-path-v1`. A recording that
+cannot be read stops the pass with `flight_path_unreadable` or
+`flight_path_invalid` (see [Failure codes](failures.md)).
+
 ## Tracks made of tracks
 
 A track can list other tracks instead of describing a route. The included

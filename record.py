@@ -19,7 +19,7 @@ from itertools import pairwise
 from pathlib import Path
 from uuid import uuid4
 
-from track_config import read_track
+from track_config import read_camera_path, read_track
 
 ROOT = Path(__file__).resolve().parent
 TRACKS = ROOT / "tracks"
@@ -601,6 +601,9 @@ def pass_report(index, settings):
     """What run.json says about one pass before it runs."""
     points = [settings.flight_start, *settings.flight_via, settings.flight_end]
     length = sum(math.dist(a, b) for a, b in pairwise(points))
+    if settings.flight_path is not None:
+        samples = read_camera_path(settings.flight_path.read_bytes(), settings.flight_path.name)
+        length = sum(math.dist(a[1:4], b[1:4]) for a, b in pairwise(samples))
     route = {
         "start": settings.flight_start,
         "end": settings.flight_end,
@@ -621,10 +624,18 @@ def pass_report(index, settings):
         route.update(altitude_agl_m=[3, 30], route_tolerance_m=6, checkpoint_tolerance_m=2)
     elif settings.flight_motion == "camera":
         route.update(route_tolerance_m=6, checkpoint_tolerance_m=2)
+    if settings.flight_path is not None:
+        route["path"] = {
+            "file": settings.flight_path.name,
+            "sha256": hashlib.sha256(settings.flight_path.read_bytes()).hexdigest(),
+            "samples": len(samples),
+        }
     entry = {
         "index": index,
         "name": settings.pass_name,
-        "id": {"actor": "actor-flyover-v1", "camera": "camera-flyover-v1"}.get(
+        "id": "camera-path-v1"
+        if settings.flight_path is not None
+        else {"actor": "actor-flyover-v1", "camera": "camera-flyover-v1"}.get(
             settings.flight_motion, "flyover-v4"
         ),
         "requested_seconds": settings.seconds,
@@ -665,6 +676,8 @@ def pass_environment(index, settings):
         "FLIGHT_WEATHER_AFTER_HALF": FLIGHT_WEATHER.get(settings.flight_weather_after_half, 0),
         "FLIGHT_STEP_MS": settings.flight_step_ms,
     }
+    if settings.flight_path is not None:
+        values["FLIGHT_PATH"] = str(settings.flight_path)
     if settings.flight_via:
         values["FLIGHT_VIA"] = ";".join(" ".join(map(str, point)) for point in settings.flight_via)
     for name in ("pedestrian_density", "vehicle_density"):

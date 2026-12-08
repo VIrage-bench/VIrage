@@ -105,10 +105,12 @@ public:
     explicit operator bool() const { return cam_ != 0; }
     // Why there is no camera: the setup event the flight records.
     const char* reason() const { return reason_; }
-    void turn(float heading) const { N::CAM::SET_CAM_ROT(cam_, {pitch, 0, heading, 0}, 2, true); }
-    void place(N::Vec3 position, float heading) const {
+    void turn(float heading, float look_pitch = pitch) const {
+        N::CAM::SET_CAM_ROT(cam_, {look_pitch, 0, heading, 0}, 2, true);
+    }
+    void place(N::Vec3 position, float heading, float look_pitch = pitch) const {
         N::CAM::SET_CAM_COORD(cam_, position, false);
-        turn(heading);
+        turn(heading, look_pitch);
     }
 
 private:
@@ -294,7 +296,7 @@ constexpr const char* pass_settings[] = {
     "FLIGHT_STATIONARY", "FLIGHT_FROM_SPAWN", "FLIGHT_INPUT", "FLIGHT_INPUT_REPOSITION",
     "FLIGHT_SMOOTH", "FLIGHT_ACTOR", "FLIGHT_CAMERA", "FLIGHT_HOUR", "FLIGHT_HOUR_AFTER_HALF", "FLIGHT_WEATHER",
     "FLIGHT_WEATHER_AFTER_HALF", "FLIGHT_STEP_MS", "FLIGHT_PEDESTRIAN_DENSITY",
-    "FLIGHT_VEHICLE_DENSITY",
+    "FLIGHT_VEHICLE_DENSITY", "FLIGHT_PATH",
 };
 
 bool use_pass_settings(unsigned index) {
@@ -349,7 +351,24 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         return false;
     }
     points.push_back(finish);
-    for (std::size_t index = 1; index < points.size(); ++index) {
+    // A recorded camera path (camera motion only) replaces the route between start and end:
+    // the camera goes where it was recorded and looks where it looked.
+    char path_file[4096]{};
+    const auto path_length = GetEnvironmentVariableA("BENCHMARK_FLIGHT_PATH", path_file, sizeof(path_file));
+    const bool recorded = path_length > 0;
+    RecordedPath path;
+    if (recorded) {
+        const char* problem = !camera_motion ? "flight_path_needs_camera"
+            : path_length >= sizeof(path_file) ? "flight_path_unreadable" : path.load(path_file);
+        if (!problem && distance(path.start(), start) > position_tolerance) problem = "flight_path_start_mismatch";
+        if (problem) {
+            events.emit("error", problem, start);
+            return false;
+        }
+    }
+    // The pass lasts the whole recording; seconds is the recording rounded.
+    const double path_scale = recorded ? path.duration() / seconds : 1.0;
+    for (std::size_t index = 1; !recorded && index < points.size(); ++index) {
         if (distance(points[index - 1], points[index]) <= position_tolerance) {
             events.emit("error", "invalid_flight_route");
             return false;
@@ -379,6 +398,7 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     // segment), so a short segment is not crossed faster than a long one.
     const bool by_length = actor || camera_motion;
     const auto flight_position = [&](double fraction) {
+        if (recorded) return path.at(std::clamp(fraction, 0.0, 1.0) * path.duration()).position;
         if (by_length) {
             const auto target = static_cast<float>(std::clamp(fraction, 0.0, 1.0)) * distance_samples.back().first;
             const auto next = std::lower_bound(distance_samples.begin(), distance_samples.end(), target,
@@ -463,6 +483,7 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         }
     }
     const auto heading_at = [&](double elapsed) {
+        if (recorded) return path.at(elapsed * path_scale).yaw;
         const auto ahead = flight_position(std::min(1.0, (elapsed + 0.6) / seconds));
         const auto behind = flight_position(std::max(0.0, (elapsed - 0.6) / seconds));
         return std::atan2(behind.x - ahead.x, ahead.y - behind.y);
@@ -499,11 +520,18 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             script_camera.reset();
         }
     }
-    // Camera motion: the camera flies where the actor's eyes would be.
-    const auto eye = [](N::Vec3 point) { return N::Vec3{point.x, point.y, point.z + 0.6f, 0}; };
+    // Camera motion: the camera flies where the actor's eyes would be, or where the
+    // recorded camera was.
+    const auto eye = [&](N::Vec3 point) {
+        return recorded ? point : N::Vec3{point.x, point.y, point.z + 0.6f, 0};
+    };
+    const auto look_pitch = [&](double elapsed) {
+        return recorded ? path.at(elapsed * path_scale).pitch : ScriptCamera::pitch;
+    };
     std::optional<HiddenPlayer> hidden;
     if (camera_motion) {
         script_camera.emplace(nullptr, eye(flight_position(0)), heading_at(0));
+        if (*script_camera) script_camera->turn(heading_at(0), look_pitch(0));
         if (!*script_camera) {
             events.emit("error", script_camera->reason(), actual);
             return false;
@@ -624,7 +652,7 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         const auto point = flight_position(elapsed / seconds);
         const auto ahead = flight_position(std::min(1.0, (elapsed + 0.5) / seconds));
         camera_point = eye(point);
-        script_camera->place(camera_point, heading_at(elapsed));
+        script_camera->place(camera_point, heading_at(elapsed), look_pitch(elapsed));
         N::STREAMING::SET_FOCUS_POS_AND_VEL(point, {(ahead.x - point.x) * 2, (ahead.y - point.y) * 2,
                                                     (ahead.z - point.z) * 2, 0});
     };

@@ -64,6 +64,8 @@ ScriptHook does not provide that native.
 | `pass_setting_too_long` | A pass setting is too long to be read |
 | `invalid_duration` | Duration outside 8 to 3600 s (lighting) |
 | `invalid_flight_route` | Duration, hour, step, start or end is invalid, or two route points coincide |
+| `flight_path_unreadable`, `flight_path_invalid` | The recorded camera path cannot be opened, or is not a list of later samples of six numbers (2 to 36000) |
+| `flight_path_needs_camera`, `flight_path_start_mismatch` | A recorded path in a pass that is not in camera motion, or whose first sample is not the pass start |
 | `invalid_flight_waypoint` | A waypoint cannot be read |
 | `aircraft_invalid_route` | The aircraft route cannot be read |
 | `aircraft_start_too_far_from_save` | The route starts more than 180 m from where the save loads |
