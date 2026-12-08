@@ -296,7 +296,7 @@ constexpr const char* pass_settings[] = {
     "FLIGHT_STATIONARY", "FLIGHT_FROM_SPAWN", "FLIGHT_INPUT", "FLIGHT_INPUT_REPOSITION",
     "FLIGHT_SMOOTH", "FLIGHT_ACTOR", "FLIGHT_CAMERA", "FLIGHT_HOUR", "FLIGHT_HOUR_AFTER_HALF", "FLIGHT_WEATHER",
     "FLIGHT_WEATHER_AFTER_HALF", "FLIGHT_STEP_MS", "FLIGHT_PEDESTRIAN_DENSITY",
-    "FLIGHT_VEHICLE_DENSITY", "FLIGHT_PATH",
+    "FLIGHT_VEHICLE_DENSITY", "FLIGHT_PATH", "FLIGHT_CHANGE_AT_MS",
 };
 
 bool use_pass_settings(unsigned index) {
@@ -323,6 +323,9 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     const auto hour_after_half = scenario_setting("BENCHMARK_FLIGHT_HOUR_AFTER_HALF", hour);
     auto weather = scenario_setting("BENCHMARK_FLIGHT_WEATHER", 0);
     const auto weather_after_half = scenario_setting("BENCHMARK_FLIGHT_WEATHER_AFTER_HALF", 0);
+    // When the hour and weather "after half" apply: at that many milliseconds into the
+    // flight when set, else at the half-way checkpoint.
+    const auto change_at_ms = scenario_setting("BENCHMARK_FLIGHT_CHANGE_AT_MS", 0);
     const auto step_ms = scenario_setting("BENCHMARK_FLIGHT_STEP_MS", 0);
     const bool smooth = scenario_setting("BENCHMARK_FLIGHT_SMOOTH", 0) == 1;
     const bool actor = scenario_setting("BENCHMARK_FLIGHT_ACTOR", 0) == 1;
@@ -340,6 +343,7 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     const bool valid_step = camera_motion || (smooth && step_ms == 0)
         || (step_ms >= minimum_step_ms && step_ms <= 1000);
     if (seconds < 8 || seconds > 3600 || hour > 23 || hour_after_half > 23 || !valid_step
+        || change_at_ms >= seconds * 1000ul
         || !route_point("BENCHMARK_FLIGHT_START", start)
         || !route_point("BENCHMARK_FLIGHT_END", finish)) {
         events.emit("error", "invalid_flight_route");
@@ -736,10 +740,21 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         trace_move("move_returned", point);
         return true;
     };
+    const bool has_change = hour_after_half != hour || weather_after_half;
+    bool changed = false;
+    const auto apply_change = [&] {
+        if (hour_after_half != hour) N::CLOCK::SET_CLOCK_TIME(static_cast<int>(hour_after_half), 0, 0, false);
+        if (weather_after_half) {
+            weather = weather_after_half;
+            set_weather(weather);
+        }
+        changed = true;
+    };
     for (int section = 1; section <= 4; ++section) {
         const double checkpoint = section * seconds / 4.0;
         auto elapsed = events.since(flight);
         while (elapsed < checkpoint) {
+            if (has_change && change_at_ms && !changed && elapsed * 1000 >= change_at_ms) apply_change();
             if (camera_motion) {
                 place_camera(elapsed);
                 if (elapsed >= next_sample) {
@@ -808,17 +823,13 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             return false;
         }
         travelled = 0;
-        if (section == 2 && (hour_after_half != hour || weather_after_half)) {
-            if (hour_after_half != hour) N::CLOCK::SET_CLOCK_TIME(static_cast<int>(hour_after_half), 0, 0, false);
-            if (weather_after_half) {
-                weather = weather_after_half;
-                set_weather(weather);
-            }
+        if (section == 2 && has_change && !change_at_ms) {
+            apply_change();
             if (camera_motion) place_camera(events.since(flight));
             next_tick();
         }
         const auto current_hour = N::CLOCK::GET_CLOCK_HOURS();
-        if (section == 2 && hour_after_half != hour && current_hour != static_cast<int>(hour_after_half)) {
+        if (changed && hour_after_half != hour && current_hour != static_cast<int>(hour_after_half)) {
             events.emit("error", "flight_clock_readback_mismatch", actual, 0, current_hour);
             return false;
         }

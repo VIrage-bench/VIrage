@@ -112,7 +112,9 @@ must last between 8 and 3600 seconds. The report stores the requested speed and
 the nominal average after rounding. Check the position telemetry for actual speed.
 
 Choose `sunny`, `overcast` or `fog`. Use `hour_after_half` and
-`weather_after_half` to change conditions at the midpoint. Set `trace = true`
+`weather_after_half` to change conditions at the midpoint, or at `change_at_s`
+seconds into the flight when the pass sets it (for example `change_at_s = 30`
+for 30 s of day, then night). Set `trace = true`
 for movement tracing and a hang dump if presentation stalls.
 
 Without player input, the game cuts to its cinematic idle camera after about
@@ -180,6 +182,19 @@ The recording is part of the track's fingerprint and the report records its
 name, hash and sample count; the pass id is `camera-path-v1`. A recording that
 cannot be read stops the pass with `flight_path_unreadable` or
 `flight_path_invalid` (see [Failure codes](failures.md)).
+
+### A fast flight from a recorded drive
+
+A recording made while driving gives the shape of a road, with every lane
+change. `path_tool.py fly` keeps only the shape: it smooths the line over
+`--smooth-m` metres (40 by default), lifts it by `--height-m` (10), and flies
+it at a constant `--speed-kmh` (180) for `--seconds` (default: the whole
+drive), looking `--look-ahead-m` (60) ahead and `--pitch-deg` (-6) down. It
+refuses a drive too short for the flight asked for.
+
+~~~powershell
+uv run --locked python path_tool.py fly path-6.csv tracks/zones/fast.csv --speed-kmh 180 --seconds 120
+~~~
 
 ## Tracks made of tracks
 

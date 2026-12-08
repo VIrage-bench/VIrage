@@ -612,7 +612,7 @@ def pass_report(index, settings):
         "motion": settings.flight_motion,
         "target_speed_mps": length / settings.seconds,
     }
-    for setting in ("via", "hour_after_half", "weather", "weather_after_half"):
+    for setting in ("via", "hour_after_half", "weather", "weather_after_half", "change_at_s"):
         value = getattr(settings, f"flight_{setting}")
         if value is not None:
             route[setting] = value
@@ -676,6 +676,8 @@ def pass_environment(index, settings):
         "FLIGHT_WEATHER_AFTER_HALF": FLIGHT_WEATHER.get(settings.flight_weather_after_half, 0),
         "FLIGHT_STEP_MS": settings.flight_step_ms,
     }
+    if settings.flight_change_at_s is not None:
+        values["FLIGHT_CHANGE_AT_MS"] = round(settings.flight_change_at_s * 1000)
     if settings.flight_path is not None:
         values["FLIGHT_PATH"] = str(settings.flight_path)
     if settings.flight_via:

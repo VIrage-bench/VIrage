@@ -37,7 +37,7 @@ def point(value, label):
 
 
 PASS_KEYS = (
-    "name seconds speed_mps hour hour_after_half weather weather_after_half "
+    "name seconds speed_mps hour hour_after_half weather weather_after_half change_at_s "
     "pedestrian_density vehicle_density trace camera_nudge_s"
 )
 # What a track made of other tracks may impose on every pass it includes.
@@ -174,6 +174,9 @@ def read_track(path, override=None, stack=()):
         else:
             requested_speed = None
             seconds = number(entry.get("seconds", 300), 8, 3600, "seconds", integer=True)
+        change_at = entry.get("change_at_s")
+        if change_at is not None:
+            change_at = number(change_at, 1, seconds - 1, f"{name}.change_at_s")
         camera_nudge = entry.get("camera_nudge_s")
         if camera_nudge is not None:
             camera_nudge = number(camera_nudge, 5, 600, f"{name}.camera_nudge_s")
@@ -207,6 +210,7 @@ def read_track(path, override=None, stack=()):
                 flight_hour_after_half=entry.get("hour_after_half"),
                 flight_weather=entry.get("weather"),
                 flight_weather_after_half=entry.get("weather_after_half"),
+                flight_change_at_s=change_at,
                 camera_nudge_s=camera_nudge,
                 flight_trace=trace,
             )
