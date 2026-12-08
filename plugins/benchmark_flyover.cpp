@@ -264,22 +264,6 @@ private:
     shvi_entity_ref ped_;
 };
 
-// Camera motion's checks: the screen shows the game, and the rendered camera is where it
-// was placed.
-bool check_camera(const Events& events, N::Vec3 expected, N::Vec3& actual) {
-    const auto checking = ticks();
-    while (true) {
-        actual = N::CAM::GET_FINAL_RENDERED_CAM_COORD();
-        if (N::CAM::IS_SCREEN_FADED_IN() && usable(actual) && distance(actual, expected) <= position_tolerance)
-            return true;
-        if (events.since(checking) >= 0.45) break;
-        shvi::wait(0);
-    }
-    events.emit("error", N::CAM::IS_SCREEN_FADED_IN() ? "camera_not_on_route" : "camera_screen_faded",
-                usable(actual) ? actual : N::Vec3{});
-    return false;
-}
-
 void set_weather(std::uint32_t weather) {
     N::MISC::SET_WEATHER_TYPE(weather, true, true, false, 0.0f, false, true);
 }
@@ -667,17 +651,21 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     // route's direction. The rendered frame can still show the place before this one: after
     // a freeze of several seconds that is far behind, so either place counts. Off the route,
     // it is checked again every 0.1 s, and only a camera off the route for a whole second
-    // fails the pass (the frames after a freeze catch up).
+    // fails the pass (the frames after a freeze catch up). The view may lag by as much as
+    // the route covers in a quarter of a second, and at least 6 m: 12.5 m at 180 km/h,
+    // where the frame on screen is often one script tick behind.
     const auto sample_camera = [&](double elapsed, double& next) {
         actual = N::CAM::GET_FINAL_RENDERED_CAM_COORD();
         const auto route_error = std::min(distance(camera_point, actual), distance(previous_camera_point, actual));
+        const auto tolerance = std::max(actor_route_tolerance,
+            distance(flight_position(std::max(0.0, elapsed - 0.25) / seconds), flight_position(elapsed / seconds)));
         const auto heading = heading_at(elapsed) * rad_to_deg;
         const auto camera_heading = N::CAM::GET_FINAL_RENDERED_CAM_ROT(2).z * rad_to_deg;
         const auto camera_error = std::abs(std::remainder(camera_heading - heading, 360.0f));
         std::fprintf(camera_log.get(), "%.3f,%.4f,%.4f,%.4f,%.2f,%.2f,%.2f,%.2f\n", elapsed, actual.x, actual.y,
                      actual.z, route_error, heading, camera_heading, camera_error);
         std::fflush(camera_log.get());
-        if (N::CAM::IS_SCREEN_FADED_IN() && usable(actual) && route_error <= actor_route_tolerance) {
+        if (N::CAM::IS_SCREEN_FADED_IN() && usable(actual) && route_error <= tolerance) {
             off_route_since = -1;
             next = elapsed + 1;
             return true;
@@ -815,7 +803,10 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         next_tick();
         if (stationary) actual = point;
         else if (camera_motion) {
-            if (!check_camera(events, point, actual)) return false;
+            // The same check as every second of the flight, the camera still flying: here
+            // it would stop for as long as it waits, and at 180 km/h the frame on screen is
+            // already a few metres behind the place just set.
+            if (!sample_camera(events.since(flight), next_sample)) return false;
         } else if (!check_position(events, ped, point, actual)) return false;
         if (actor && !sample_actor(checkpoint)) return false;
         if (input_route && travelled < 2.0f) {

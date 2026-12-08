@@ -166,13 +166,19 @@ private:
     // and the mouse moves in jerks. Each sample becomes a Gaussian-weighted average of
     // its neighbours in time: position over `position_sigma` seconds, rotation over
     // `rotation_sigma` (longer, so the view turns gradually). Within a house at walking
-    // speed this cuts a corner by a few centimetres.
+    // speed this cuts a corner by a few centimetres. The window stays as long after
+    // the sample as before it, so it narrows near both ends: the recording starts and
+    // ends where it did, and steady motion is not pulled back (at 50 m/s a one-sided
+    // window would move the first point some 10 m along the road).
     void smooth(double position_sigma, double rotation_sigma) {
         std::vector<PathSample> smoothed = samples_;
-        const auto reach = 3 * std::max(position_sigma, rotation_sigma);
+        const auto widest = 3 * std::max(position_sigma, rotation_sigma);
+        const auto begin = samples_.front().seconds;
+        const auto end = samples_.back().seconds;
         std::size_t first = 0;
         for (std::size_t index = 0; index < samples_.size(); ++index) {
             const auto time = samples_[index].seconds;
+            const auto reach = std::min({widest, time - begin, end - time});
             while (samples_[first].seconds < time - reach) ++first;
             double position_weight = 0, rotation_weight = 0, x = 0, y = 0, z = 0, pitch = 0, yaw = 0;
             for (auto other = first; other < samples_.size() && samples_[other].seconds <= time + reach; ++other) {
