@@ -1,5 +1,10 @@
 <h1 align="center">VIrage</h1>
 <p align="center"><img src="assets/brand/virage-wordmark.png" alt="VIrage" width="520"></p>
+<p align="center">
+  <img src="assets/bench/fast-road.gif" alt="The camera flies a coastal road at 180 km/h" width="49%">
+  <img src="assets/bench/jason-house.gif" alt="The camera walks through Jason's house" width="49%">
+</p>
+<p align="center"><sub>Two zones of the <a href="tracks/virage-camera.toml">camera reference</a>: a coastal road at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>Reproducible in-game benchmarks with extensible measurement probes.</strong></p>
 <p align="center">Performance results are easy to share. Comparing them is harder when the scene, route, settings or background load change between runs.</p>
 <p align="center">Built around a recent, widely known retail game, VIrage replays the same tests under recorded conditions, keeps the raw results and lets teams add their own measurements. It gives people and AI tools a shared format for running more tests, spotting regressions and comparing results.</p>
