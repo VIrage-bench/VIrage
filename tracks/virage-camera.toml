@@ -1,9 +1,10 @@
 # VIrage camera reference: the camera flies alone (motion = "camera"), smooth on
 # screen. It does not replace the VIrage reference, which moves the character:
 # the two give results that cannot be compared with each other.
-# One game launch plays the five zones of the VIrage reference, at the same speed
-# and hours, then a recorded walk through Jason's house by day and by night.
-# Settings under [override] apply to every included pass.
+# One game launch plays five zones, each with its first half at 12:00 and its
+# second half at 22:00 in sunny weather: the first four zones of the VIrage
+# reference at the same speed, then a recorded walk through Jason's house in
+# place of Emerald Spring. Settings under [override] apply to every included pass.
 
 [override]
 motion = "camera"
@@ -23,9 +24,5 @@ track = "zones/atlantic-coast"
 [[include]]
 track = "zones/port-gellhorn-road"
 
-[[include]]
-track = "zones/emerald-spring"
-
-# A walk through Jason's house, recorded in game (route.path), by day then by night.
 [[include]]
 track = "zones/jason-house"

@@ -1,17 +1,14 @@
 # Jason's house: a walk through the house, recorded in game with route_scout (M) on
 # 2026-12-08 (path-1). The camera replays the recording at its own speed (about
 # 1.1 m/s, 46 s), smoothed on loading, and looks where it looked. The still seconds
-# before and after the walk were cut to half a second.
+# before and after the walk were cut to half a second. Like the other zones, the
+# first half is at 12:00 and the second at 22:00.
 [route]
 motion = "camera"
 path = "jason-house"
 
 [[passes]]
-name = "day"
+name = "day-night"
 hour = 12
-weather = "sunny"
-
-[[passes]]
-name = "night"
-hour = 22
+hour_after_half = 22
 weather = "sunny"
