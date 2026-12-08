@@ -54,11 +54,12 @@ uv run --locked python record.py --track virage-camera --executable 'D:\Victory\
     --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
 ~~~
 
-The VIrage reference flies over five zones in one game launch: about 300 m at
-5 m/s in each, the first half at noon and the second at 22:00. Each zone
+The VIrage camera reference flies over six zones in one game launch, each
+starting at noon and ending at 22:00: four zones of about 300 m at 5 m/s, a
+walk through Jason's house, then 6 km of road at 180 km/h. Each zone
 starts with a teleport, so any save that loads into the open world works; use
-the same save for every run you compare. A full run takes about 8 minutes,
-about 5 of them measured. Results go in `runs/`. See the [installation guide](docs/usage.md)
+the same save for every run you compare. A full run takes about 10 minutes,
+about 7 of them measured. Results go in `runs/`. See the [installation guide](docs/usage.md)
 for launch options and the [scenario guide](docs/scenarios.md)
 for track options.
 

@@ -1,0 +1,17 @@
+# Fast drive: a flight along the roads north of Jason's house, faster than any other
+# zone. The game drove the car itself (route_scout N, to a map waypoint) and
+# route_scout recorded the camera (M) on 2026-12-08 (path-10, 8.7 km in 438 s).
+# path_tool.py fly kept only the shape of the road: smoothed over 40 m, 10 m above the
+# recorded camera, 180 km/h throughout, looking 60 m ahead. Built with:
+#   uv run --locked python path_tool.py fly path-10.csv tracks/zones/fast-drive.csv --speed-kmh 180 --seconds 120
+# 30 s at 12:00, then 90 s at 22:00: streaming at speed matters most at night.
+[route]
+motion = "camera"
+path = "fast-drive"
+
+[[passes]]
+name = "day-night"
+hour = 12
+hour_after_half = 22
+change_at_s = 30
+weather = "sunny"
