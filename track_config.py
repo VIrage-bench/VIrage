@@ -81,11 +81,15 @@ def read_track(path, override=None, stack=()):
         raise ValueError("Consecutive route points must be more than 2 m apart")
     route_length = sum(leg_lengths)
     motion = route.get("motion", "actor")
-    if motion not in ("actor", "position", "smooth"):
-        raise ValueError("route.motion must be actor, position or smooth")
-    step = route.get("step_ms", {"actor": 500, "position": 400, "smooth": 250}[motion])
+    if motion not in ("actor", "camera", "position", "smooth"):
+        raise ValueError("route.motion must be actor, camera, position or smooth")
+    step = route.get(
+        "step_ms", {"actor": 500, "camera": 500, "position": 400, "smooth": 250}[motion]
+    )
     if not (motion == "smooth" and type(step) is int and step == 0):
-        number(step, 50 if motion == "actor" else 100, 1000, "route.step_ms", integer=True)
+        number(
+            step, 50 if motion in ("actor", "camera") else 100, 1000, "route.step_ms", integer=True
+        )
 
     state = table(source.get("start_state", {}), "position radius_m", "start_state")
     anchor = point(state["position"], "start_state.position") if "position" in state else None

@@ -619,10 +619,14 @@ def pass_report(index, settings):
         route.update(settings.densities)
     if settings.flight_motion == "actor":
         route.update(altitude_agl_m=[3, 30], route_tolerance_m=6, checkpoint_tolerance_m=2)
+    elif settings.flight_motion == "camera":
+        route.update(route_tolerance_m=6, checkpoint_tolerance_m=2)
     entry = {
         "index": index,
         "name": settings.pass_name,
-        "id": "actor-flyover-v1" if settings.flight_motion == "actor" else "flyover-v4",
+        "id": {"actor": "actor-flyover-v1", "camera": "camera-flyover-v1"}.get(
+            settings.flight_motion, "flyover-v4"
+        ),
         "requested_seconds": settings.seconds,
         "route": route,
     }
@@ -648,8 +652,9 @@ def pass_environment(index, settings):
         "FLIGHT_FROM_SPAWN": 0,
         "FLIGHT_INPUT": 0,
         "FLIGHT_INPUT_REPOSITION": 0,
-        "FLIGHT_SMOOTH": int(settings.flight_motion in {"smooth", "actor"}),
+        "FLIGHT_SMOOTH": int(settings.flight_motion in {"smooth", "actor", "camera"}),
         "FLIGHT_ACTOR": int(settings.flight_motion == "actor"),
+        "FLIGHT_CAMERA": int(settings.flight_motion == "camera"),
         "FLIGHT_HOUR": settings.flight_hour,
         "FLIGHT_HOUR_AFTER_HALF": (
             settings.flight_hour

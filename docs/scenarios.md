@@ -35,25 +35,48 @@ radius_m = 25
 
 `start`, `waypoints` and `end` are ordered world coordinates `[x, y, z]`.
 Set Z for the intended route altitude. Supply up to 14 intermediate points.
-`actor` uses the native solo flight task. `position` and `smooth` move
-the character through scripted coordinates. Set `step_ms` to 100–1000 ms in
-position and smooth modes. Smooth also accepts 0 for updates on every
-ScriptHook tick. These modes position the character directly. Actor mode
-moves the character on every frame by the average frame time, so the speed on
-screen stays steady when frame times vary. It still accepts `step_ms` (50–1000)
-but ignores it. After a slowdown the actor can trail the clock by a few metres,
-and then catches up gradually. The flight task checks ground clearance,
-trajectory and camera.
+`position` and `smooth` move the character through scripted coordinates. Set
+`step_ms` to 100–1000 ms in these modes; smooth also accepts 0 for updates on
+every ScriptHook tick.
 
-In actor mode the view comes from a scripted camera attached behind the
-character and turned along the route on every frame, so every run frames the
-same picture (the idea comes from
-[GTAVI-Bench](https://github.com/Kiloutre/GTAVI-Bench)). The camera needs
-ScriptHook VI ABI 1.10 or later (`script_owner_tick`) and the camera natives
-in the native table. Without them the flight steers the game's own camera, as
-before, and `scenario.jsonl` records why in a `setup` event:
+### Actor or camera: which one to choose
+
+Two modes fly the route on the frame clock. They measure the same route at the
+same speed, but they do not move the same thing.
+
+| | `motion = "actor"` | `motion = "camera"` |
+| --- | --- | --- |
+| What moves | The character, with the view held behind it | Only the view; the character stays hidden where the pass started |
+| Picture | Can stutter: the character moves after physics and the view can be one frame late | Smooth: the view is placed directly on every ScriptHook tick |
+| World around the route | Streams around the character, as in normal play | Streams around the view (VIrage moves the streaming focus with it) |
+| Checks | Height above ground (3–30 m), camera close to the character, route error | View on the route (6 m during the flight, 2 m at checkpoints), screen faded in |
+| Telemetry | `p<pass>-flight-actor.csv` | `p<pass>-flight-camera.csv` |
+| Needs | ScriptHook post-physics callback | ScriptHook VI ABI 1.10 or later (`script_owner_tick`) and the camera natives |
+| Use it for | Load that depends on the player: the character, physics around them, streaming as in play | Comparing frame rates and frame times between machines and builds |
+
+Both modes move by the average frame time, so the speed on screen stays steady
+when frame times vary. Both accept `step_ms` (50–1000) but ignore it. After a
+slowdown the actor can trail the clock by a few metres, and then catches up
+gradually. The camera follows the clock directly.
+
+The camera-only flight is the approach of
+[GTAVI-Bench](https://github.com/Kiloutre/GTAVI-Bench). VIrage uses none of its
+code: it places a scripted camera through ScriptHook natives instead of
+patching the game. Results from the two modes are not comparable. The report
+records the mode in the route settings and in the scenario id
+(`camera-flyover-v1` for the camera).
+
+In actor mode the scripted camera is attached behind the character and turned
+along the route on every frame, so every run frames the same picture. Without
+ABI 1.10 or the camera natives the actor flight steers the game's own camera,
+as before, and `scenario.jsonl` records why in a `setup` event:
 `script_camera_no_owner_tick_in_host`, `script_camera_native_missing`,
-`script_camera_no_owner_tick` or `script_camera_not_created`.
+`script_camera_no_owner_tick` or `script_camera_not_created`. Camera mode has
+no fallback: the same reasons stop the pass with an `error` event.
+
+In camera mode the pedestrian and vehicle counts in `scenario.jsonl` are taken
+around the view. ScriptHook is used as it is upstream: VIrage only adds the
+natives it calls to the native table when `prepare_tools.py` builds it.
 
 ## Passes
 

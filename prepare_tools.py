@@ -63,6 +63,11 @@ SCENARIO_NATIVES = (
     "SET_CAM_ACTIVE",
     "RENDER_SCRIPT_CAMS",
     "DESTROY_CAM",
+    # Camera motion: a free camera flies the route, the character stays hidden.
+    "SET_CAM_COORD",
+    "SET_ENTITY_VISIBLE",
+    "SET_FOCUS_POS_AND_VEL",
+    "CLEAR_FOCUS",
 )
 AIRCRAFT_NATIVES = (
     "GET_ENTITY_MODEL",

@@ -9,6 +9,7 @@ directory under `runs/`.
 | `frames.csv` | Presentation intervals inside the passes, with `pass` and `phase` columns |
 | `presents.csv` | Raw timestamps of presentation calls observed since launch |
 | `p<pass>-flight-actor.csv` | Position, height above ground, camera distance and route error, per pass |
+| `p<pass>-flight-camera.csv` | Camera mode: rendered view position, route error and heading error, once a second, per pass |
 | `diagnostics.etl` | Windows Performance Recorder trace when the run uses `--wpr` |
 | `metrics/*.jsonl` | Raw [external collector](collectors.md) samples |
 | `load.jsonl` | Background CPU/GPU usage and top processes |

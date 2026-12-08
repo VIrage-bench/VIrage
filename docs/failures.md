@@ -85,6 +85,7 @@ ScriptHook does not provide that native.
 | `actor_start_teleport_unverified` | The character did not reach the start of the pass |
 | `input_route_departure_mismatch` | An input route did not start where requested |
 | `flight_camera_initial_alignment_failed` | The camera could not be turned along the route within 60 s |
+| `script_camera_no_owner_tick_in_host`, `script_camera_native_missing`, `script_camera_no_owner_tick`, `script_camera_not_created` | Camera mode: the scripted camera could not be created (ScriptHook older than ABI 1.10, a camera native missing from the table, or no owner tick within 10 s). In actor mode the same names are only `setup` events |
 | `aircraft_spawn_task_unavailable` | The aircraft could not be requested |
 | `aircraft_not_found` | The requested aircraft did not appear |
 | `aircraft_boarding_failed` | The character did not get in |
@@ -103,6 +104,8 @@ ScriptHook does not provide that native.
 | `actor_in_vehicle_or_unavailable` | The character is in a vehicle or gone |
 | `actor_altitude_outside_bounds` | Less than 3 m or more than 30 m above ground |
 | `actor_camera_or_route_unverified` | Screen faded, camera too far, or too far off the route |
+| `camera_telemetry_unavailable` | Camera mode: the flight telemetry file cannot be written |
+| `camera_not_on_route` | Camera mode: the rendered view is more than 6 m off the route during the flight, or 2 m at a checkpoint |
 | `input_route_player_did_not_move` | An input route moved less than 2 m in a quarter |
 | `flight_clock_readback_mismatch`, `clock_readback_mismatch` | The game clock is not the requested hour |
 | `viewpoint_changed` | The character or view moved during a lighting capture |
