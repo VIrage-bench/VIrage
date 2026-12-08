@@ -25,8 +25,67 @@ const char* actor_natives[] = {"GET_ENTITY_HEIGHT_ABOVE_GROUND", "IS_PED_IN_ANY_
     "SET_ENTITY_COORDS_NO_OFFSET", "SET_ENTITY_ROTATION", "SET_ENTITY_VELOCITY", "SET_PED_GRAVITY",
     "SET_ENTITY_HAS_GRAVITY", "SET_ENTITY_HEADING", "SET_CONTROL_VALUE_NEXT_FRAME",
     "GET_FINAL_RENDERED_CAM_ROT"};
+const char* script_camera_natives[] = {"CREATE_CAMERA_WITH_PARAMS", "ATTACH_CAM_TO_ENTITY",
+    "SET_CAM_ROT", "SET_CAM_ACTIVE", "RENDER_SCRIPT_CAMS", "DESTROY_CAM"};
 
 using namespace benchmark_route;
+
+// The idea of driving the rendered camera from the benchmark, instead of steering the
+// game's own camera, comes from GTAVI-Bench (https://github.com/Kiloutre/GTAVI-Bench).
+// GTAVI-Bench switches off the game's camera update and writes the camera into the
+// game's memory from its own thread. VIrage does it through ScriptHook instead: a
+// scripted camera held to the actor, which the engine places with the actor on every
+// frame. There is no follow lag, no look-stick correction, and the view is the same
+// in every run. No GTAVI-Bench code is used.
+constexpr std::uint32_t joaat(const char* text) {
+    std::uint32_t hash = 0;
+    for (; *text; ++text) {
+        const char c = *text >= 'A' && *text <= 'Z' ? *text + 32 : *text;
+        hash += static_cast<unsigned char>(c);
+        hash += hash << 10;
+        hash ^= hash >> 6;
+    }
+    hash += hash << 3;
+    hash ^= hash >> 11;
+    hash += hash << 15;
+    return hash;
+}
+
+class ScriptCamera {
+public:
+    // Behind and a little above the actor, about where the game's own camera sat (2.65 m).
+    static constexpr N::Vec3 offset{0.0f, -2.5f, 0.6f, 0.0f};
+    static constexpr float pitch = -0.12f;  // radians, slightly down, like the game's camera
+    static constexpr float field_of_view = 50.0f;
+
+    ScriptCamera(shvi_entity_ref ped, float heading) {
+        for (const auto* native : script_camera_natives) {
+            if (!shvi::api()->native_exists(shvi::sdk::EngineHash(native))) return;
+        }
+        cam_ = N::CAM::CREATE_CAMERA_WITH_PARAMS(joaat("DEFAULT_SCRIPTED_CAMERA"), player_position(),
+                                                 {pitch, 0, heading, 0}, field_of_view, true, 2);
+        if (cam_ <= 0) {
+            cam_ = 0;
+            return;
+        }
+        N::CAM::ATTACH_CAM_TO_ENTITY(cam_, ped, offset, true);
+        turn(heading);
+        N::CAM::SET_CAM_ACTIVE(cam_, true);
+        N::CAM::RENDER_SCRIPT_CAMS(true, false, 0, true, false, 0);
+    }
+    ScriptCamera(const ScriptCamera&) = delete;
+    ScriptCamera& operator=(const ScriptCamera&) = delete;
+    ~ScriptCamera() {
+        if (!cam_) return;
+        N::CAM::RENDER_SCRIPT_CAMS(false, false, 0, true, false, 0);
+        N::CAM::DESTROY_CAM(cam_, false);
+    }
+    explicit operator bool() const { return cam_ != 0; }
+    void turn(float heading) const { N::CAM::SET_CAM_ROT(cam_, {pitch, 0, heading, 0}, 2, true); }
+
+private:
+    std::int32_t cam_ = 0;
+};
 
 // Actor flight moves the character after the engine's physics jobs. Called from
 // a physics job, SET_ENTITY_COORDS_NO_OFFSET can wait on a semaphore that only
@@ -348,10 +407,19 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     const auto face_route = [&](float heading) {
         N::ENTITY::SET_ENTITY_HEADING(ped, heading < 0 ? heading + 2 * std::numbers::pi_v<float> : heading);
     };
+    std::optional<ScriptCamera> script_camera;
     if (actor) {
         N::ENTITY::SET_ENTITY_ROTATION(ped, {0, 0, 0, 0}, 0, false);
         const auto initial_heading = heading_at(0);
         face_route(initial_heading);
+        script_camera.emplace(ped, initial_heading);
+        if (!*script_camera) {
+            script_camera.reset();
+            events.emit("setup", "script_camera_unavailable", actual);
+        }
+    }
+    if (actor && !script_camera) {
+        const auto initial_heading = heading_at(0);
         const auto aligning = ticks();
         // Before the flight the camera may start far off the route. At the game's
         // frame rate the look input turns it slowly, so give it a full stick and time.
@@ -469,7 +537,8 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             const auto heading = heading_at(elapsed);
             face_route(heading);
             if (!state_off) N::ENTITY::SET_ENTITY_COLLISION(ped, false, false, true);
-            steer_camera(heading);
+            if (script_camera) script_camera->turn(heading);
+            else steer_camera(heading);
             deferred_ped = ped;
             deferred_route_position = [](const void* context) {
                 return (*static_cast<const decltype(position_at_execution)*>(context))();
