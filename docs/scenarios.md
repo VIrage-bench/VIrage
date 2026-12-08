@@ -150,61 +150,82 @@ both checked in the air. Where the ground drops, the route descends so that
 it stays about 12 m above the ground at both ends; the actor flight stops the
 run outside 3–30 m above ground.
 
-### Record a camera path
+### A zone from a recorded camera path
 
 For a journey that turns, slows down and looks around, such as a walk through
-a house, record the camera instead of placing points. In a session with
-`route_scout`, press **M** to start, move and look as the run
-should, then press **M** again. The game's help box shows while it records
-(ScriptHook ABI 1.8 or later). `path-<n>.csv` (the next free
-number, in `BENCHMARK_SCOUT_DIR`, else `<ScriptHook>scout`) holds where the camera was and where it
-looked, every 0.1 s: `seconds,x,y,z,pitch_deg,yaw_deg`.
+a house or a road at speed, record it in the game instead of placing points.
+It takes three steps. A recording is raw material: the run never reads it.
+The track holds the cleaned path itself, so every run replays the same
+numbers, and a change to the path shows in the track's history.
 
-Copy the file next to the zone and name it in the route:
+**1. Record (M, and N to drive).** In a session with `route_scout`, press
+**M** to start, move and look as the run should, then press **M** again. The
+game's help box shows while it records (ScriptHook ABI 1.8 or later).
+`path-<n>.csv` (the next free number, in `BENCHMARK_SCOUT_DIR`, else
+`<ScriptHook>scout`) holds where the camera was and where it looked, every
+0.1 s: `seconds,x,y,z,pitch_deg,yaw_deg`.
+
+For a road, let the game drive: sit in a car, put a waypoint on the map and
+press **N**. The character drives there on their own at about 160 km/h,
+avoiding traffic and ignoring red lights, and the help box says when they
+arrive; without a waypoint they drive anywhere along the roads (`drive 200`
+in `commands.txt` sets another speed). Press **M** to record, then **M** and
+**N** again. This uses `TASK_VEHICLE_DRIVE_WANDER`,
+`SET_DRIVE_TASK_CRUISE_SPEED`, `GET_VEHICLE_PED_IS_USING`, `CLEAR_PED_TASKS`,
+`IS_WAYPOINT_ACTIVE`, `_GET_WAYPOINT_COORDS` and
+`TASK_VEHICLE_DRIVE_TO_COORD`. Without them, N says which one is missing.
+
+**2. Write the zone.** Create the track with its route and passes, without a
+path yet:
 
 ~~~toml
 [route]
 motion = "camera"
-path = "jason-house"   # jason-house.csv, relative to this track
 
 [[passes]]
-name = "noon"
+name = "day-night"
 hour = 12
+hour_after_half = 22
 weather = "sunny"
 ~~~
 
-The camera then replays the recording: its position on a smooth curve through
-the samples, and where it looks averaged over half a second, so the view turns
-gradually even when the mouse moved in jerks. A path needs `motion = "camera"`
-and replaces `start`, `waypoints` and `end`. The pass lasts as long as the
-recording (8 s to 1 hour), so its passes set no `seconds` or `speed_mps`.
-The recording is part of the track's fingerprint and the report records its
-name, hash and sample count; the pass id is `camera-path-v1`. A recording that
-cannot be read stops the pass with `flight_path_unreadable` or
-`flight_path_invalid` (see [Failure codes](failures.md)).
+**3. Clean the recording into the track.** `path_tool.py` reads the
+recording and writes the cleaned path at the end of the track, in a `[path]`
+table, with the command that made it in a comment above. Run it again to
+replace the path; the rest of the track is kept.
 
-### A fast flight from a recorded drive
+- `walk` replays the recording at its own speed. It cuts the still seconds
+  before and after to half a second (`--still-s`), then averages each
+  position with its neighbours over 0.3 s (`--position-s`) and the view over
+  0.5 s (`--rotation-s`): the walk stops bobbing and the view turns gradually
+  even where the mouse moved in jerks. In a house at walking speed this cuts
+  a corner by a few centimetres.
 
-A recording made while driving gives the shape of a road, with every lane
-change. `path_tool.py fly` keeps only the shape: it smooths the line over
-`--smooth-m` metres (40 by default), lifts it by `--height-m` (10), and flies
-it at a constant `--speed-kmh` (180) for `--seconds` (default: the whole
-drive), looking `--look-ahead-m` (60) ahead and `--pitch-deg` (-6) down. It
-refuses a drive too short for the flight asked for.
+  ~~~powershell
+  uv run --locked python path_tool.py walk path-1.csv tracks/zones/jason-house.toml
+  ~~~
 
-To get such a drive without driving, sit in a car and press **N** in a session
-with `route_scout`: the character drives on their own at about 160 km/h, to the
-map's waypoint when one is set (the help box says so on arrival), else anywhere
-along the roads, avoiding traffic and ignoring red lights (`drive 200` in
-`commands.txt` sets another speed). Press **M** to record, then **M** and **N**
-again. This uses `TASK_VEHICLE_DRIVE_WANDER`, `SET_DRIVE_TASK_CRUISE_SPEED`,
-`GET_VEHICLE_PED_IS_USING`, `CLEAR_PED_TASKS`, `IS_WAYPOINT_ACTIVE`,
-`_GET_WAYPOINT_COORDS` and `TASK_VEHICLE_DRIVE_TO_COORD`. Without them, N says
-which one is missing.
+- `fly` keeps only the shape of a recorded drive, without its lane changes:
+  it smooths the line over `--smooth-m` metres (40 by default), lifts it by
+  `--height-m` (10), and flies it at a constant `--speed-kmh` (180) for
+  `--seconds` (default: the whole drive), looking `--look-ahead-m` (60) ahead
+  and `--pitch-deg` (-6) down, a sample every `--step-s` (0.1 s). It refuses
+  a drive too short for the flight asked for.
 
-~~~powershell
-uv run --locked python path_tool.py fly path-6.csv tracks/zones/fast.csv --speed-kmh 180 --seconds 120
-~~~
+  ~~~powershell
+  uv run --locked python path_tool.py fly path-10.csv tracks/zones/fast-drive.toml --speed-kmh 180 --seconds 120
+  ~~~
+
+Then include the zone in a track (see below) and run it. The camera goes
+through the samples on a Catmull-Rom curve and turns between them; nothing
+else is changed. A path needs `motion = "camera"` and replaces `start`,
+`waypoints` and `end`. The pass lasts as long as the path (8 s to 1 hour), so
+its passes set no `seconds` or `speed_mps`. The path is part of the track's
+fingerprint and the report records its hash and sample count; the pass id is
+`camera-path-v1`. The runner hands the path to the plugin as
+`p<pass>-path.csv` in the run folder. A path that cannot be read stops the
+pass with `flight_path_unreadable` or `flight_path_invalid` (see
+[Failure codes](failures.md)).
 
 ## Tracks made of tracks
 

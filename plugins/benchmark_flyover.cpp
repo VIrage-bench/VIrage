@@ -339,8 +339,8 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         return false;
     }
     points.push_back(finish);
-    // A recorded camera path (camera motion only) replaces the route between start and end:
-    // the camera goes where it was recorded and looks where it looked.
+    // A camera path from the track (camera motion only) replaces the route between start and end:
+    // the camera goes and looks where the path says.
     char path_file[4096]{};
     const auto path_length = GetEnvironmentVariableA("BENCHMARK_FLIGHT_PATH", path_file, sizeof(path_file));
     const bool recorded = path_length > 0;
@@ -354,7 +354,7 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             return false;
         }
     }
-    // The pass lasts the whole recording; seconds is the recording rounded.
+    // The pass lasts the whole path; seconds is its duration rounded.
     const double path_scale = recorded ? path.duration() / seconds : 1.0;
     for (std::size_t index = 1; !recorded && index < points.size(); ++index) {
         if (distance(points[index - 1], points[index]) <= position_tolerance) {

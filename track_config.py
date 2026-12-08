@@ -54,28 +54,47 @@ def include_path(parent, name, suffix=".toml"):
     return target.resolve()
 
 
-def read_camera_path(data, label):
-    """The samples of a camera path recorded with route_scout (M), as tuples of
-    seconds, x, y, z, pitch_deg, yaw_deg."""
-    lines = data.decode("utf-8").splitlines()
-    if not lines or lines[0].strip() != "seconds,x,y,z,pitch_deg,yaw_deg":
-        raise ValueError(f"{label}: expected the header seconds,x,y,z,pitch_deg,yaw_deg")
+PATH_COLUMNS = "seconds,x,y,z,pitch_deg,yaw_deg"
+
+
+def check_camera_samples(rows, label):
+    """Camera samples as tuples of seconds, x, y, z, pitch_deg, yaw_deg: 2 to 36000,
+    six finite numbers each, times increasing."""
     samples = []
-    for number_, line in enumerate(lines[1:], 2):
-        try:
-            sample = tuple(float(value) for value in line.split(","))
-        except ValueError:
-            sample = ()
+    for number_, row in enumerate(rows, 1):
+        sample = tuple(row) if isinstance(row, list | tuple) else ()
         if (
             len(sample) != 6
-            or not all(map(math.isfinite, sample))
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in sample)
             or (samples and sample[0] <= samples[-1][0])
         ):
-            raise ValueError(f"{label}: line {number_} is not a later sample of six numbers")
-        samples.append(sample)
+            raise ValueError(f"{label}: sample {number_} is not a later sample of six numbers")
+        samples.append(tuple(float(v) for v in sample))
     if not 2 <= len(samples) <= 36000:
         raise ValueError(f"{label}: a path needs 2 to 36000 samples")
     return samples
+
+
+def read_camera_path(data, label):
+    """The samples of a recording made with route_scout (M): a CSV with the header
+    seconds,x,y,z,pitch_deg,yaw_deg. Only path_tool.py reads recordings; a track holds
+    the cleaned path itself, in its [path] table."""
+    lines = data.decode("utf-8").splitlines()
+    if not lines or lines[0].strip() != PATH_COLUMNS:
+        raise ValueError(f"{label}: expected the header {PATH_COLUMNS}")
+    rows = []
+    for line in lines[1:]:
+        try:
+            rows.append([float(value) for value in line.split(",")])
+        except ValueError:
+            rows.append(None)
+    return check_camera_samples(rows, label)
+
+
+def camera_path_csv(samples):
+    """A track's path as the plugin reads it (BENCHMARK_FLIGHT_PATH), as written."""
+    rows = [PATH_COLUMNS, *(",".join(map(repr, sample)) for sample in samples)]
+    return ("\n".join(rows) + "\n").encode("utf-8")
 
 
 def read_track(path, override=None, stack=()):
@@ -92,20 +111,19 @@ def read_track(path, override=None, stack=()):
     source = tomllib.loads(raw.decode("utf-8"))
     if "include" in source:
         return read_composite(path, raw, source, override or {}, (*stack, path))
-    source = table(source, "route start_state passes environment", "track")
-    route = table(source.get("route"), "motion start waypoints end step_ms path", "route")
+    source = table(source, "route start_state passes environment path", "track")
+    route = table(source.get("route"), "motion start waypoints end step_ms", "route")
     # A track made of tracks may fly every route it includes in one mode.
     override = dict(override or {})
     motion = override.pop("motion", route.get("motion", "actor"))
     fingerprint = hashlib.sha256(raw)
     flight_path = path_seconds = None
-    if "path" in route:
+    if "path" in source:
+        # A camera path cleaned by path_tool.py, written in the track itself.
         if motion != "camera" or {"start", "waypoints", "end"} & route.keys():
-            raise ValueError("route.path needs motion = camera and no start, waypoints or end")
-        flight_path = include_path(path, route["path"], ".csv")
-        data = flight_path.read_bytes()
-        samples = read_camera_path(data, flight_path.name)
-        fingerprint.update(b"\n" + data)
+            raise ValueError("[path] needs motion = camera and no start, waypoints or end")
+        rows = table(source["path"], "samples", "path").get("samples", [])
+        flight_path = samples = check_camera_samples(rows, f"{path.name} [path]")
         path_seconds = samples[-1][0] - samples[0][0]
         start, end, vias = list(samples[0][1:4]), list(samples[-1][1:4]), []
         route_length = sum(math.dist(a[1:4], b[1:4]) for a, b in pairwise(samples))
@@ -163,7 +181,7 @@ def read_track(path, override=None, stack=()):
             if "seconds" in entry or "speed_mps" in entry:
                 raise ValueError(f"{name}: a recorded path sets its own duration")
             requested_speed = None
-            seconds = number(round(path_seconds), 8, 3600, f"{flight_path.name} duration")
+            seconds = number(round(path_seconds), 8, 3600, "[path] duration")
         elif "speed_mps" in entry:
             if "seconds" in entry:
                 raise ValueError(f"{name}: choose either seconds or speed_mps")

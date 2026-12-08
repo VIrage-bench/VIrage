@@ -69,10 +69,10 @@ inline N::Vec3 route_position(const std::vector<N::Vec3>& points, double fractio
             component(previous.z, from.z, to.z, next.z), 0};
 }
 
-// A camera path recorded in the game with route_scout (M): where the camera was and where
-// it looked, every 0.1 s. The flight replays it on its own clock, so every run shows the
-// same journey. Angles are kept in radians, yaw unwrapped (no jump at +-180 degrees).
-// Position and rotation are smoothed on loading (see smooth()).
+// A track's camera path: where the camera is and where it looks, sample by sample. The
+// runner writes it from the track's [path] table, already cleaned by path_tool.py; the
+// flight replays it as it is, on its own clock, so every run shows the same journey.
+// Angles are kept in radians, yaw unwrapped (no jump at +-180 degrees).
 struct PathSample {
     double seconds = 0;
     N::Vec3 position{};
@@ -114,14 +114,13 @@ public:
             samples_.clear();
             return "flight_path_invalid";
         }
-        smooth(0.3, 0.5);
         return nullptr;
     }
     double duration() const { return samples_.back().seconds - samples_.front().seconds; }
     N::Vec3 start() const { return samples_.front().position; }
 
-    // The camera at `seconds` since the start of the recording: position on a Catmull-Rom
-    // curve through the samples, rotation between the smoothed samples.
+    // The camera at `seconds` since the start of the path: position on a Catmull-Rom curve
+    // through the samples, rotation between them.
     PathSample at(double seconds) const {
         const auto time = std::clamp(samples_.front().seconds + seconds, samples_.front().seconds,
                                      samples_.back().seconds);
@@ -160,46 +159,6 @@ private:
         };
         return {component(p[0].x, p[1].x, p[2].x, p[3].x), component(p[0].y, p[1].y, p[2].y, p[3].y),
                 component(p[0].z, p[1].z, p[2].z, p[3].z), 0};
-    }
-
-    // A recording by hand shakes: the walk bobs, the game's camera catches up in jumps
-    // and the mouse moves in jerks. Each sample becomes a Gaussian-weighted average of
-    // its neighbours in time: position over `position_sigma` seconds, rotation over
-    // `rotation_sigma` (longer, so the view turns gradually). Within a house at walking
-    // speed this cuts a corner by a few centimetres. The window stays as long after
-    // the sample as before it, so it narrows near both ends: the recording starts and
-    // ends where it did, and steady motion is not pulled back (at 50 m/s a one-sided
-    // window would move the first point some 10 m along the road).
-    void smooth(double position_sigma, double rotation_sigma) {
-        std::vector<PathSample> smoothed = samples_;
-        const auto widest = 3 * std::max(position_sigma, rotation_sigma);
-        const auto begin = samples_.front().seconds;
-        const auto end = samples_.back().seconds;
-        std::size_t first = 0;
-        for (std::size_t index = 0; index < samples_.size(); ++index) {
-            const auto time = samples_[index].seconds;
-            const auto reach = std::min({widest, time - begin, end - time});
-            while (samples_[first].seconds < time - reach) ++first;
-            double position_weight = 0, rotation_weight = 0, x = 0, y = 0, z = 0, pitch = 0, yaw = 0;
-            for (auto other = first; other < samples_.size() && samples_[other].seconds <= time + reach; ++other) {
-                const auto offset = samples_[other].seconds - time;
-                const auto& sample = samples_[other];
-                const auto p = std::exp(-0.5 * offset * offset / (position_sigma * position_sigma));
-                const auto r = std::exp(-0.5 * offset * offset / (rotation_sigma * rotation_sigma));
-                position_weight += p;
-                x += p * sample.position.x;
-                y += p * sample.position.y;
-                z += p * sample.position.z;
-                rotation_weight += r;
-                pitch += r * sample.pitch;
-                yaw += r * sample.yaw;
-            }
-            smoothed[index].position = {static_cast<float>(x / position_weight), static_cast<float>(y / position_weight),
-                                        static_cast<float>(z / position_weight), 0};
-            smoothed[index].pitch = static_cast<float>(pitch / rotation_weight);
-            smoothed[index].yaw = static_cast<float>(yaw / rotation_weight);
-        }
-        samples_ = std::move(smoothed);
     }
 
     std::vector<PathSample> samples_;

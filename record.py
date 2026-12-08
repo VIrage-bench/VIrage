@@ -19,7 +19,7 @@ from itertools import pairwise
 from pathlib import Path
 from uuid import uuid4
 
-from track_config import read_camera_path, read_track
+from track_config import camera_path_csv, read_track
 
 ROOT = Path(__file__).resolve().parent
 TRACKS = ROOT / "tracks"
@@ -602,7 +602,7 @@ def pass_report(index, settings):
     points = [settings.flight_start, *settings.flight_via, settings.flight_end]
     length = sum(math.dist(a, b) for a, b in pairwise(points))
     if settings.flight_path is not None:
-        samples = read_camera_path(settings.flight_path.read_bytes(), settings.flight_path.name)
+        samples = settings.flight_path
         length = sum(math.dist(a[1:4], b[1:4]) for a, b in pairwise(samples))
     route = {
         "start": settings.flight_start,
@@ -626,8 +626,7 @@ def pass_report(index, settings):
         route.update(route_tolerance_m=6, checkpoint_tolerance_m=2)
     if settings.flight_path is not None:
         route["path"] = {
-            "file": settings.flight_path.name,
-            "sha256": hashlib.sha256(settings.flight_path.read_bytes()).hexdigest(),
+            "sha256": hashlib.sha256(camera_path_csv(samples)).hexdigest(),
             "samples": len(samples),
         }
     entry = {
@@ -651,8 +650,9 @@ def pass_report(index, settings):
     return entry
 
 
-def pass_environment(index, settings):
-    """The plugin's settings for pass `index`, as BENCHMARK_P<index>_<NAME>."""
+def pass_environment(index, settings, run):
+    """The plugin's settings for pass `index`, as BENCHMARK_P<index>_<NAME>. A camera
+    path from the track is written to `run` for the plugin to read."""
     values = {
         "SCENARIO_SECONDS": settings.seconds,
         "FLIGHT_START": " ".join(map(str, settings.flight_start)),
@@ -679,7 +679,9 @@ def pass_environment(index, settings):
     if settings.flight_change_at_s is not None:
         values["FLIGHT_CHANGE_AT_MS"] = round(settings.flight_change_at_s * 1000)
     if settings.flight_path is not None:
-        values["FLIGHT_PATH"] = str(settings.flight_path)
+        path_file = run / f"p{index}-path.csv"
+        path_file.write_bytes(camera_path_csv(settings.flight_path))
+        values["FLIGHT_PATH"] = str(path_file)
     if settings.flight_via:
         values["FLIGHT_VIA"] = ";".join(" ".join(map(str, point)) for point in settings.flight_via)
     for name in ("pedestrian_density", "vehicle_density"):
@@ -799,7 +801,7 @@ def record(args, passes):
             BENCHMARK_POST_PHYSICS_TICK="1",
         )
         for index, settings in enumerate(passes, 1):
-            environment.update(pass_environment(index, settings))
+            environment.update(pass_environment(index, settings, run))
         launch_keys = "10:Enter"
         environment.update(VICTORY_CONTROLS="keyboard", VICTORY_KEYS=launch_keys)
         for setting in ("VICTORY_KEYS_FROM", "VICTORY_INPUT_REPLAY"):
