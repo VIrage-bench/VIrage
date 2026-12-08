@@ -22,6 +22,20 @@ from uuid import uuid4
 from track_config import camera_path_csv, read_track
 
 ROOT = Path(__file__).resolve().parent
+# Settings the runner gives the port, as VICTORY_<NAME> and KELVAROQ_<NAME>.
+# What --title-settings copies next to the save: the game's settings, and the profile's
+# settings kept among the player's saves (the legal notices accepted, the language...).
+TITLE_SETTINGS = ("settings.ini", "storage/settings")
+PROFILE_SETTINGS = "saves/*/*/SettingsProfileSettings~*"
+
+
+def title_settings_files(root):
+    """What --title-settings takes from `root`, as paths relative to it."""
+    names = [Path(name) for name in TITLE_SETTINGS if (root / name).exists()]
+    return names + sorted(path.relative_to(root) for path in root.glob(PROFILE_SETTINGS))
+
+
+PORT_SETTINGS = ("GAME_DIR", "LOAD_DLLS", "DATA_DIR", "CACHE_DIR", "KEYS", "KEYS_FILE")
 TRACKS = ROOT / "tracks"
 
 # Process exit codes and `run.json` `failure.code` values. Hosts rely on them:
@@ -720,6 +734,11 @@ def record(args, passes):
     save = args.save.resolve(strict=True) if args.save else None
     if save and (not save.is_dir() or save.name.lower() != "saves"):
         raise ValueError("--save must point to <Victory data>/<title id>/saves")
+    title_settings = args.title_settings.resolve(strict=True) if args.title_settings else None
+    if title_settings and not save:
+        raise ValueError("--title-settings goes with --save")
+    if title_settings and not title_settings_files(title_settings):
+        raise ValueError(f"--title-settings: no game or profile settings in {title_settings}")
     output = args.runs.resolve()
     for source in (path.parent for path in (game_exe, save) if path):
         if output.is_relative_to(source):
@@ -787,6 +806,23 @@ def record(args, passes):
             if tree_digest(copy) != original_hash:
                 raise RuntimeError("Save snapshot changed while being copied")
             report["save_sha256"] = original_hash
+            if title_settings:
+                # The game's and the profile's settings with the save, as Kelvaroq's
+                # launcher does: without them the game opens on its first-launch
+                # screens and the launch input starts a new game.
+                copied = []
+                for name in title_settings_files(title_settings):
+                    source, target = title_settings / name, copy.parent / name
+                    if source.is_dir():
+                        shutil.copytree(source, target, dirs_exist_ok=True)
+                        copied.append((name.as_posix(), tree_digest(target)))
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(source, target)
+                        copied.append((name.as_posix(), digest(target)))
+                report["title_settings_sha256"] = hashlib.sha256(
+                    json.dumps(copied).encode("utf-8")
+                ).hexdigest()
             environment["VICTORY_DATA_DIR"] = str(run / "data")
         shutil.copytree(hook, run / "shvi")
         (run / "shvi/plugins/hello_engine.asi").unlink()
@@ -820,6 +856,11 @@ def record(args, passes):
         report["scenario"]["launch_input"] = environment["VICTORY_KEYS"]
         if args.cache:
             environment["VICTORY_CACHE_DIR"] = str(args.cache.resolve())
+        # Kelvaroq's engine takes the same command line and reads the same settings
+        # under its own prefix: set both, so either port runs the track.
+        for name in PORT_SETTINGS:
+            if f"VICTORY_{name}" in environment:
+                environment[f"KELVAROQ_{name}"] = environment[f"VICTORY_{name}"]
         with (
             (run / "load.jsonl").open("w", encoding="utf-8") as load_log,
             (run / "load.stderr.log").open("wb") as load_errors,
@@ -972,6 +1013,12 @@ def main():
         help="Main game executable in the original game directory",
     )
     parser.add_argument("--save", type=Path, help="Optional Victory reference snapshot")
+    parser.add_argument(
+        "--title-settings",
+        type=Path,
+        help="The title's data folder (<data>/<title id>) whose settings.ini and "
+        "storage/settings go next to --save, so the game skips its first-launch screens",
+    )
     parser.add_argument("--tools", type=Path, default=Path("local/tools"))
     parser.add_argument("--runs", type=Path, default=Path("runs"))
     parser.add_argument("--cache", type=Path, help="Override Victory's derived data directory")
