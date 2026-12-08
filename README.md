@@ -4,7 +4,7 @@
   <img src="assets/bench/fast-road.gif" alt="The camera flies a highway into the city at 180 km/h" width="49%">
   <img src="assets/bench/jason-house.gif" alt="The camera walks through Jason's house" width="49%">
 </p>
-<p align="center"><sub>Two zones of the <a href="tracks/virage-camera.toml">camera reference</a>: a highway at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
+<p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">VIrage reference</a>: a highway at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>Reproducible in-game benchmarks with extensible measurement probes.</strong></p>
 <p align="center">Performance results are easy to share. Comparing them is harder when the scene, route, settings or background load change between runs.</p>
 <p align="center">Built around a recent, widely known retail game, VIrage replays the same tests under recorded conditions, keeps the raw results and lets teams add their own measurements. It gives people and AI tools a shared format for running more tests, spotting regressions and comparing results.</p>
@@ -55,11 +55,11 @@ With the [prerequisites](#prerequisites) installed, run these commands from the 
 ~~~powershell
 uv sync --locked
 uv run --locked python prepare_tools.py
-uv run --locked python record.py --track virage-camera --executable 'D:\Victory\victory.exe' `
+uv run --locked python record.py --track virage-reference --executable 'D:\Victory\victory.exe' `
     --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
 ~~~
 
-The VIrage camera reference flies over six zones in one game launch, each
+The VIrage reference flies over six zones in one game launch, each
 starting at noon and ending at 22:00: four zones of about 300 m at 5 m/s, a
 walk through Jason's house, then 8.6 km of road at 180 km/h. Each zone
 starts with a teleport, so any save that loads into the open world works; use
@@ -78,7 +78,7 @@ Use VIrage to measure performance reproducibly.
 1. Clone https://github.com/VIrage-bench/VIrage.git and use the same VIrage
    revision throughout. Read AGENTS.md first, then docs/usage.md for setup,
    docs/scenarios.md for tracks, and docs/results.md for interpreting results.
-2. Use the same track for every run. Start with --track virage-camera. Pass the
+2. Use the same track for every run. Start with --track virage-reference. Pass the
    same local reference save with --save. Check that every run.json
    contains matching save_sha256 and track.sha256 values before comparing.
 3. For an A/B comparison, state the single variable under test. Keep the

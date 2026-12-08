@@ -1073,7 +1073,7 @@ def main():
         if any(settings.flight_motion == "actor" for settings in passes):
             print(
                 'Deprecated: motion = "actor" moves the character and can stutter. '
-                'Use motion = "camera" (track virage-camera); see docs/scenarios.md.',
+                'Use motion = "camera" (track virage-reference); see docs/scenarios.md.',
                 flush=True,
             )
         return record(args, passes)

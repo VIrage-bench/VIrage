@@ -6,10 +6,9 @@ conditions and one or more measured passes. Use `--track atlantic`,
 
 | Built-in track | Passes |
 | --- | --- |
-| [VIrage camera reference](../tracks/virage-camera.toml) | The baseline to use, flown by the camera alone (`motion = "camera"`): the first four zones of the VIrage reference, then a recorded walk through Jason's house (46 s) in place of Emerald Spring, half at 12:00 and half at 22:00; then a fast drive, 8.6 km at 180 km/h (172 s: 12:00 and 22:00 every 30 s, then 22:00 from 90 s) |
+| [VIrage reference](../tracks/virage-reference.toml) | The common baseline, flown by the camera alone (`motion = "camera"`): four zones from [`tracks/zones/`](../tracks/zones/), about 300 m at 5 m/s each (51–60 s), then a recorded walk through Jason's house (46 s), half at 12:00 and half at 22:00; then a fast drive, 8.6 km at 180 km/h (172 s: 12:00 and 22:00 every 30 s, then 22:00 from 90 s) |
 | [Atlantic](../tracks/atlantic.toml) | Five-minute solo flyover at 22:00 |
 | [Atlantic day and night](../tracks/atlantic-day-night.toml) | The same route at 12:00 and 22:00, with the same weather |
-| [VIrage reference](../tracks/virage-reference.toml) | Deprecated, kept to reproduce older results (actor mode). The former common baseline: five zones from [`tracks/zones/`](../tracks/zones/) in one launch, about 300 m at 5 m/s each (51–60 s), half at 12:00 and half at 22:00 |
 
 The game launches once per run and plays every pass in order. Before each
 pass the character moves to that pass's start, then the pass applies its own
@@ -43,8 +42,8 @@ every ScriptHook tick.
 ### Actor or camera: which one to choose
 
 **Actor mode is deprecated.** Use `motion = "camera"` for new tracks and the
-[VIrage camera reference](../tracks/virage-camera.toml) for comparisons. Actor
-mode stays so that older results can still be reproduced; `record.py` prints a
+[VIrage reference](../tracks/virage-reference.toml) for comparisons. Actor
+mode stays for tracks that still use it; `record.py` prints a
 warning when a track uses it.
 
 Two modes fly the route on the frame clock. They measure the same route at the
@@ -233,10 +232,10 @@ pass with `flight_path_unreadable` or `flight_path_invalid` (see
 
 A track can list other tracks instead of describing a route. The included
 passes run in order in the same game launch.
-[VIrage camera reference](../tracks/virage-camera.toml) is built this way: run
-it with `--track virage-camera` to produce the common baseline. It includes the
-same zones as the deprecated [VIrage reference](../tracks/virage-reference.toml)
-and sets `motion = "camera"` for all of them.
+[VIrage reference](../tracks/virage-reference.toml) is built this way: run
+it with `--track virage-reference` to produce the common baseline. It includes six
+zones from [`tracks/zones/`](../tracks/zones/) and sets `motion = "camera"` for
+all of them.
 
 ~~~toml
 [override]
