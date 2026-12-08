@@ -3,7 +3,9 @@
 // F9 marks where the player is (marks.jsonl, a beep confirms). M starts recording
 // the camera, M again stops: path-<n>.csv holds where the camera was and where it
 // looked every 0.1 s (a help box shows while it records), for a track's
-// route.path. status.json
+// route.path. N makes the character drive the car they sit in on their own, along the
+// roads at about 160 km/h, N again gives the wheel back: record that drive with M
+// for path_tool.py fly. status.json
 // says where the player is now, about twice a second. A helper appends lines
 // to commands.txt, read as they arrive:
 //   tp X Y Z [HEADING_DEG]     the game's own teleport, on foot
@@ -14,6 +16,7 @@
 //   free                       let go: gravity, collision, movement back
 //   time HOUR                  set the clock
 //   weather sunny|overcast|fog
+//   drive [KMH]                drive on their own (N), at KMH (default 160)
 // Files live in BENCHMARK_SCOUT_DIR, else in a scout folder next to ScriptHook's
 // plugins folder (<ScriptHook>\scout): the game's current folder can be read-only.
 // What the scout does also goes to shvi.log and, with ScriptHook ABI 1.8 or later,
@@ -36,6 +39,12 @@ const char* required_natives[] = {
     "GET_FINAL_RENDERED_CAM_ROT", "IS_PED_IN_ANY_VEHICLE", "SET_CONTROL_VALUE_NEXT_FRAME",
     "IS_SCREEN_FADED_IN",
 };
+// N: the game's own driver on the roads. Optional: without them N says so.
+const char* drive_natives[] = {
+    "GET_VEHICLE_PED_IS_USING", "TASK_VEHICLE_DRIVE_WANDER", "SET_DRIVE_TASK_CRUISE_SPEED", "CLEAR_PED_TASKS",
+};
+// Avoid cars, swerve around them and ignore red lights (the game's driving-style flags).
+constexpr std::uint32_t fast_driving_style = 786468;
 constexpr float rad_to_deg = 180.0f / std::numbers::pi_v<float>;
 constexpr unsigned input_look_lr = 0xA987235F;
 
@@ -96,6 +105,8 @@ struct Scout {
     int marks = 0;
     bool f9_down = false;
     bool m_down = false;
+    bool n_down = false;
+    bool driving = false;
     std::FILE* recording = nullptr;
     std::string recording_name;
     std::uint64_t recording_notice = 0;
@@ -172,6 +183,35 @@ struct Scout {
         MessageBeep(MB_ICONASTERISK);
         recording_notice = notice("Recording the camera (" + recording_name + "): M to stop", -1);
         log(("recording to " + name).c_str());
+    }
+
+    // N: the character drives the car they sit in along the roads, or stops doing so.
+    void toggle_drive(float kmh = 160) {
+        for (const auto* native : drive_natives) {
+            if (!shvi::api()->native_exists(shvi::sdk::EngineHash(native))) {
+                notice(std::string("Cannot drive: this ScriptHook lacks ") + native, 8000);
+                return;
+            }
+        }
+        if (driving) {
+            N::TASK::CLEAR_PED_TASKS(ped, false, false);
+            driving = false;
+            notice("Driving: the wheel is yours again", 4000);
+            log("drive stopped");
+            return;
+        }
+        const auto vehicle = N::PED::GET_VEHICLE_PED_IS_USING(ped, false);
+        if (!N::PED::IS_PED_IN_ANY_VEHICLE(ped, false, false, false) || !(vehicle.lo || vehicle.hi)) {
+            notice("Get in a car first, then press N", 5000);
+            return;
+        }
+        release();
+        const auto speed = std::clamp(kmh, 20.0f, 300.0f) / 3.6f;
+        N::TASK::TASK_VEHICLE_DRIVE_WANDER(ped, vehicle, speed, fast_driving_style, false);
+        N::TASK::SET_DRIVE_TASK_CRUISE_SPEED(ped, speed);
+        driving = true;
+        notice("Driving on its own at " + std::to_string(static_cast<int>(kmh)) + " km/h: M records, N stops", 6000);
+        log(("drive at " + std::to_string(static_cast<int>(kmh)) + " km/h").c_str());
     }
 
     void sample_camera() {
@@ -262,6 +302,11 @@ struct Scout {
             if (verb == "tp") teleport({x, y, z}, h); else hover({x, y, z}, h);
         } else if (verb == "look") {
             if (words >> h) look(h);
+        } else if (verb == "drive") {
+            float kmh = 160;
+            words >> kmh;
+            if (driving) toggle_drive();
+            toggle_drive(kmh);
         } else if (verb == "free") {
             release();
         } else if (verb == "time") {
@@ -309,6 +354,9 @@ struct Scout {
         const bool m = (GetAsyncKeyState('M') & 0x8000) != 0;
         if (m && !m_down) toggle_recording();
         m_down = m;
+        const bool n = (GetAsyncKeyState('N') & 0x8000) != 0;
+        if (n && !n_down) toggle_drive();
+        n_down = n;
         sample_camera();
         if (hovering) {
             N::ENTITY::FREEZE_ENTITY_POSITION(ped, true);
@@ -340,7 +388,7 @@ void run_scout(void*) {
         std::fclose(file);
     }
     scout.log(("ready: F9 marks the player's position, M records the camera; files in " + scout.dir).c_str());
-    notice("Route scout: F9 marks a point, M records the camera", 6000);
+    notice("Route scout: F9 marks a point, M records the camera, N drives on its own", 6000);
     for (;;) {
         const auto current = N::PLAYER::PLAYER_PED_ID();
         if (current.lo || current.hi) scout.ped = current;
