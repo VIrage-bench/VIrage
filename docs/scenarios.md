@@ -45,6 +45,16 @@ but ignores it. After a slowdown the actor can trail the clock by a few metres,
 and then catches up gradually. The flight task checks ground clearance,
 trajectory and camera.
 
+In actor mode the view comes from a scripted camera attached behind the
+character and turned along the route on every frame, so every run frames the
+same picture (the idea comes from
+[GTAVI-Bench](https://github.com/Kiloutre/GTAVI-Bench)). The camera needs
+ScriptHook VI ABI 1.10 or later (`script_owner_tick`) and the camera natives
+in the native table. Without them the flight steers the game's own camera, as
+before, and `scenario.jsonl` records why in a `setup` event:
+`script_camera_no_owner_tick_in_host`, `script_camera_native_missing`,
+`script_camera_no_owner_tick` or `script_camera_not_created`.
+
 ## Passes
 
 ~~~toml

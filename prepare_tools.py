@@ -11,15 +11,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SCRIPTHOOK_REPOSITORY = "https://github.com/modpapi/scripthook-vi.git"
-# Upstream merge of the post-physics callback (ScriptHook VI PR #15).
-REVISION = "f36a4f359fb20f439718fad4ee3146ae88fefb54"
-HOST_START = "return shvi::Start(shvi::HostInfoFromTitle(static_cast<HMODULE>(i->image_base), i->exe_path), true);"
+# Upstream with the owner tick (ABI 1.10, script_owner_tick): the scripted camera
+# must be created and destroyed on a tick that follows a script able to own it.
+REVISION = "bfb9a3e3b48bc6299fcce8296d1768f9ef941de9"
+HOST_START = """return shvi::Start(shvi::HostInfoFromTitle(static_cast<HMODULE>(i->image_base), i->exe_path),
+                               shvi::StartKind::Hosted);"""
 HOST_WITH_ROOT = r"""auto host = shvi::HostInfoFromTitle(static_cast<HMODULE>(i->image_base), i->exe_path);
             wchar_t root[32768];
             auto length = GetEnvironmentVariableW(L"BENCHMARK_SHVI_ROOT", root, static_cast<DWORD>(std::size(root)));
             if (length >= std::size(root)) return SHVI_E_UNSUPPORTED;
-            if (length) host.exeDir.assign(root, length);
-            return shvi::Start(std::move(host), true);"""
+            if (length) {
+                host.exeDir.assign(root, length);
+                host.shviDir = host.exeDir + L"\\shvi";
+            }
+            return shvi::Start(std::move(host), shvi::StartKind::Hosted);"""
 SCENARIO_NATIVES = (
     "PLAYER_PED_ID",
     "GET_ENTITY_COORDS",
@@ -51,6 +56,13 @@ SCENARIO_NATIVES = (
     "SET_ENTITY_HEADING",
     "SET_CONTROL_VALUE_NEXT_FRAME",
     "GET_FINAL_RENDERED_CAM_ROT",
+    # Actor flight under a scripted camera held to the actor.
+    "CREATE_CAMERA_WITH_PARAMS",
+    "ATTACH_CAM_TO_ENTITY",
+    "SET_CAM_ROT",
+    "SET_CAM_ACTIVE",
+    "RENDER_SCRIPT_CAMS",
+    "DESTROY_CAM",
 )
 AIRCRAFT_NATIVES = (
     "GET_ENTITY_MODEL",

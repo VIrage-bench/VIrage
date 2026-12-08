@@ -59,13 +59,30 @@ public:
     static constexpr float field_of_view = 50.0f;
 
     ScriptCamera(shvi_entity_ref ped, float heading) {
+        const auto* api = shvi::api();
+        // A camera belongs to the game script the tick follows. After a script that may
+        // not own one, CREATE_CAMERA_WITH_PARAMS faults; older hosts without the owner
+        // tick (ABI < 1.10) cannot say which ticks are safe, so the flight steers the
+        // game's camera there instead.
+        if (!SHVI_API_HAS(api, script_owner_tick) || !api->script_owner_tick) {
+            reason_ = "script_camera_no_owner_tick_in_host";
+            return;
+        }
         for (const auto* native : script_camera_natives) {
-            if (!shvi::api()->native_exists(shvi::sdk::EngineHash(native))) return;
+            if (!api->native_exists(shvi::sdk::EngineHash(native))) {
+                reason_ = "script_camera_native_missing";
+                return;
+            }
+        }
+        if (!owner_tick()) {
+            reason_ = "script_camera_no_owner_tick";
+            return;
         }
         cam_ = N::CAM::CREATE_CAMERA_WITH_PARAMS(joaat("DEFAULT_SCRIPTED_CAMERA"), player_position(),
                                                  {pitch, 0, heading, 0}, field_of_view, true, 2);
         if (cam_ <= 0) {
             cam_ = 0;
+            reason_ = "script_camera_not_created";
             return;
         }
         N::CAM::ATTACH_CAM_TO_ENTITY(cam_, ped, offset, true);
@@ -78,13 +95,27 @@ public:
     ~ScriptCamera() {
         if (!cam_) return;
         N::CAM::RENDER_SCRIPT_CAMS(false, false, 0, true, false, 0);
-        N::CAM::DESTROY_CAM(cam_, false);
+        if (owner_tick()) N::CAM::DESTROY_CAM(cam_, false);
     }
     explicit operator bool() const { return cam_ != 0; }
+    // Why there is no camera: the setup event the flight records.
+    const char* reason() const { return reason_; }
     void turn(float heading) const { N::CAM::SET_CAM_ROT(cam_, {pitch, 0, heading, 0}, 2, true); }
 
 private:
+    // Waits for a tick that follows a script able to own the camera (1 to 2 s, the
+    // host says). False after 10 s without one.
+    static bool owner_tick() {
+        const auto start = GetTickCount64();
+        while (shvi::script_owner_tick() != SHVI_OK) {
+            if (GetTickCount64() - start > 10'000) return false;
+            shvi::wait(0);
+        }
+        return true;
+    }
+
     std::int32_t cam_ = 0;
+    const char* reason_ = "";
 };
 
 // Actor flight moves the character after the engine's physics jobs. Called from
@@ -414,8 +445,8 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         face_route(initial_heading);
         script_camera.emplace(ped, initial_heading);
         if (!*script_camera) {
+            events.emit("setup", script_camera->reason(), actual);
             script_camera.reset();
-            events.emit("setup", "script_camera_unavailable", actual);
         }
     }
     if (actor && !script_camera) {
