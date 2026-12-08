@@ -612,10 +612,12 @@ def pass_report(index, settings):
         "motion": settings.flight_motion,
         "target_speed_mps": length / settings.seconds,
     }
-    for setting in ("via", "hour_after_half", "weather", "weather_after_half", "change_at_s"):
+    for setting in ("via", "hour_after_half", "weather", "weather_after_half"):
         value = getattr(settings, f"flight_{setting}")
         if value is not None:
             route[setting] = value
+    if settings.flight_hour_changes:
+        route["hour_changes"] = [list(change) for change in settings.flight_hour_changes]
     if settings.requested_speed_mps is not None:
         route["requested_speed_mps"] = settings.requested_speed_mps
     if settings.densities:
@@ -676,8 +678,10 @@ def pass_environment(index, settings, run):
         "FLIGHT_WEATHER_AFTER_HALF": FLIGHT_WEATHER.get(settings.flight_weather_after_half, 0),
         "FLIGHT_STEP_MS": settings.flight_step_ms,
     }
-    if settings.flight_change_at_s is not None:
-        values["FLIGHT_CHANGE_AT_MS"] = round(settings.flight_change_at_s * 1000)
+    if settings.flight_hour_changes:
+        values["FLIGHT_HOUR_CHANGES"] = ";".join(
+            f"{round(at * 1000)}:{hour}" for at, hour in settings.flight_hour_changes
+        )
     if settings.flight_path is not None:
         path_file = run / f"p{index}-path.csv"
         path_file.write_bytes(camera_path_csv(settings.flight_path))

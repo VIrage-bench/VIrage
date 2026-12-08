@@ -280,7 +280,7 @@ constexpr const char* pass_settings[] = {
     "FLIGHT_STATIONARY", "FLIGHT_FROM_SPAWN", "FLIGHT_INPUT", "FLIGHT_INPUT_REPOSITION",
     "FLIGHT_SMOOTH", "FLIGHT_ACTOR", "FLIGHT_CAMERA", "FLIGHT_HOUR", "FLIGHT_HOUR_AFTER_HALF", "FLIGHT_WEATHER",
     "FLIGHT_WEATHER_AFTER_HALF", "FLIGHT_STEP_MS", "FLIGHT_PEDESTRIAN_DENSITY",
-    "FLIGHT_VEHICLE_DENSITY", "FLIGHT_PATH", "FLIGHT_CHANGE_AT_MS",
+    "FLIGHT_VEHICLE_DENSITY", "FLIGHT_PATH", "FLIGHT_HOUR_CHANGES",
 };
 
 bool use_pass_settings(unsigned index) {
@@ -296,6 +296,29 @@ bool use_pass_settings(unsigned index) {
     return true;
 }
 
+// The hour at set times into the flight (BENCHMARK_FLIGHT_HOUR_CHANGES, "MS:HOUR;MS:HOUR",
+// up to 8, times increasing and inside the flight), instead of once at the half-way
+// checkpoint: 12:00, then 22:00 at 30 s, 12:00 again at 60 s... False when malformed.
+bool read_hour_changes(std::vector<std::pair<unsigned long, int>>& changes, unsigned long flight_ms) {
+    char text[256]{};
+    const auto length = GetEnvironmentVariableA("BENCHMARK_FLIGHT_HOUR_CHANGES", text, sizeof(text));
+    if (length >= sizeof(text)) return false;
+    for (char* cursor = text; *cursor;) {
+        char* end = nullptr;
+        const auto ms = std::strtoul(cursor, &end, 10);
+        if (end == cursor || *end != ':') return false;
+        cursor = end + 1;
+        const auto hour = std::strtoul(cursor, &end, 10);
+        if (end == cursor || hour > 23 || ms == 0 || ms >= flight_ms || changes.size() == 8
+            || (!changes.empty() && ms <= changes.back().first)) return false;
+        changes.emplace_back(ms, static_cast<int>(hour));
+        cursor = end;
+        if (*cursor == ';') ++cursor;
+        else if (*cursor) return false;
+    }
+    return true;
+}
+
 // Per-pass telemetry files: p<pass>-<name>.
 std::string pass_file(const char* name) {
     return "p" + std::to_string(current_pass) + "-" + name;
@@ -307,9 +330,6 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     const auto hour_after_half = scenario_setting("BENCHMARK_FLIGHT_HOUR_AFTER_HALF", hour);
     auto weather = scenario_setting("BENCHMARK_FLIGHT_WEATHER", 0);
     const auto weather_after_half = scenario_setting("BENCHMARK_FLIGHT_WEATHER_AFTER_HALF", 0);
-    // When the hour and weather "after half" apply: at that many milliseconds into the
-    // flight when set, else at the half-way checkpoint.
-    const auto change_at_ms = scenario_setting("BENCHMARK_FLIGHT_CHANGE_AT_MS", 0);
     const auto step_ms = scenario_setting("BENCHMARK_FLIGHT_STEP_MS", 0);
     const bool smooth = scenario_setting("BENCHMARK_FLIGHT_SMOOTH", 0) == 1;
     const bool actor = scenario_setting("BENCHMARK_FLIGHT_ACTOR", 0) == 1;
@@ -326,8 +346,10 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     // Camera motion places the camera on every frame and ignores step_ms.
     const bool valid_step = camera_motion || (smooth && step_ms == 0)
         || (step_ms >= minimum_step_ms && step_ms <= 1000);
+    std::vector<std::pair<unsigned long, int>> hour_changes;
     if (seconds < 8 || seconds > 3600 || hour > 23 || hour_after_half > 23 || !valid_step
-        || change_at_ms >= seconds * 1000ul
+        || !read_hour_changes(hour_changes, seconds * 1000ul)
+        || (!hour_changes.empty() && hour_after_half != hour)
         || !route_point("BENCHMARK_FLIGHT_START", start)
         || !route_point("BENCHMARK_FLIGHT_END", finish)) {
         events.emit("error", "invalid_flight_route");
@@ -728,21 +750,23 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         trace_move("move_returned", point);
         return true;
     };
-    const bool has_change = hour_after_half != hour || weather_after_half;
-    bool changed = false;
-    const auto apply_change = [&] {
-        if (hour_after_half != hour) N::CLOCK::SET_CLOCK_TIME(static_cast<int>(hour_after_half), 0, 0, false);
-        if (weather_after_half) {
-            weather = weather_after_half;
-            set_weather(weather);
-        }
-        changed = true;
+    // The hour the clock must show: set at the half-way checkpoint (hour_after_half), or at
+    // each of the hour changes.
+    int expected_hour = static_cast<int>(hour);
+    bool hour_set = false;
+    std::size_t next_hour_change = 0;
+    const auto set_hour = [&](int value) {
+        N::CLOCK::SET_CLOCK_TIME(value, 0, 0, false);
+        expected_hour = value;
+        hour_set = true;
     };
+    const bool half_change = hour_after_half != hour || weather_after_half;
     for (int section = 1; section <= 4; ++section) {
         const double checkpoint = section * seconds / 4.0;
         auto elapsed = events.since(flight);
         while (elapsed < checkpoint) {
-            if (has_change && change_at_ms && !changed && elapsed * 1000 >= change_at_ms) apply_change();
+            while (next_hour_change < hour_changes.size() && elapsed * 1000 >= hour_changes[next_hour_change].first)
+                set_hour(hour_changes[next_hour_change++].second);
             if (camera_motion) {
                 place_camera(elapsed);
                 if (elapsed >= next_sample) {
@@ -814,13 +838,17 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             return false;
         }
         travelled = 0;
-        if (section == 2 && has_change && !change_at_ms) {
-            apply_change();
+        if (section == 2 && half_change) {
+            if (hour_after_half != hour) set_hour(static_cast<int>(hour_after_half));
+            if (weather_after_half) {
+                weather = weather_after_half;
+                set_weather(weather);
+            }
             if (camera_motion) place_camera(events.since(flight));
             next_tick();
         }
         const auto current_hour = N::CLOCK::GET_CLOCK_HOURS();
-        if (changed && hour_after_half != hour && current_hour != static_cast<int>(hour_after_half)) {
+        if (hour_set && current_hour != expected_hour) {
             events.emit("error", "flight_clock_readback_mismatch", actual, 0, current_hour);
             return false;
         }

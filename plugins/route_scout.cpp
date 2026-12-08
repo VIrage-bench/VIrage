@@ -2,11 +2,11 @@
 //
 // F9 marks where the player is (marks.jsonl, a beep confirms). M starts recording
 // the camera, M again stops: path-<n>.csv holds where the camera was and where it
-// looked every 0.1 s (a help box shows while it records), for a track's
-// route.path. N makes the character drive the car they sit in on their own at about
-// 160 km/h, to the map's waypoint when one is set, else anywhere along the roads; N again
-// gives the wheel back: record that drive with M
-// for path_tool.py fly. status.json
+// looked every 0.1 s (a help box shows while it records), raw material that
+// path_tool.py cleans into a track's [path]. N makes the character drive the car they
+// sit in on their own at about 160 km/h, to the map's waypoint when one is set, else
+// anywhere along the roads; N again gives the wheel back: record that drive with M for
+// path_tool.py fly. status.json
 // says where the player is now, about twice a second. A helper appends lines
 // to commands.txt, read as they arrive:
 //   tp X Y Z [HEADING_DEG]     the game's own teleport, on foot

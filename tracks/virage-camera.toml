@@ -4,7 +4,8 @@
 # One game launch plays six zones in sunny weather, each starting at 12:00 and
 # ending at 22:00: the first four zones of the VIrage reference at the same speed
 # (half and half), a recorded walk through Jason's house in place of Emerald
-# Spring (half and half), then a fast drive at 180 km/h (30 s, then 90 s at night). Settings under [override] apply to every included pass.
+# Spring (half and half), then a fast drive at 180 km/h (172 s: day and night every
+# 30 s, then night from 90 s). Settings under [override] apply to every included pass.
 
 [override]
 motion = "camera"

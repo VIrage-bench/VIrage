@@ -6,7 +6,7 @@ conditions and one or more measured passes. Use `--track atlantic`,
 
 | Built-in track | Passes |
 | --- | --- |
-| [VIrage camera reference](../tracks/virage-camera.toml) | The baseline to use, flown by the camera alone (`motion = "camera"`): the first four zones of the VIrage reference, then a recorded walk through Jason's house (46 s) in place of Emerald Spring, half at 12:00 and half at 22:00; then a fast drive, 6 km at 180 km/h (30 s at 12:00, 90 s at 22:00) |
+| [VIrage camera reference](../tracks/virage-camera.toml) | The baseline to use, flown by the camera alone (`motion = "camera"`): the first four zones of the VIrage reference, then a recorded walk through Jason's house (46 s) in place of Emerald Spring, half at 12:00 and half at 22:00; then a fast drive, 8.6 km at 180 km/h (172 s: 12:00 and 22:00 every 30 s, then 22:00 from 90 s) |
 | [Atlantic](../tracks/atlantic.toml) | Five-minute solo flyover at 22:00 |
 | [Atlantic day and night](../tracks/atlantic-day-night.toml) | The same route at 12:00 and 22:00, with the same weather |
 | [VIrage reference](../tracks/virage-reference.toml) | Deprecated, kept to reproduce older results (actor mode). The former common baseline: five zones from [`tracks/zones/`](../tracks/zones/) in one launch, about 300 m at 5 m/s each (51–60 s), half at 12:00 and half at 22:00 |
@@ -112,9 +112,11 @@ must last between 8 and 3600 seconds. The report stores the requested speed and
 the nominal average after rounding. Check the position telemetry for actual speed.
 
 Choose `sunny`, `overcast` or `fog`. Use `hour_after_half` and
-`weather_after_half` to change conditions at the midpoint, or at `change_at_s`
-seconds into the flight when the pass sets it (for example `change_at_s = 30`
-for 30 s of day, then night). Set `trace = true`
+`weather_after_half` to change conditions at the midpoint. To change the hour
+several times, list `hour_changes` instead of `hour_after_half`: up to 8
+`[seconds, hour]` pairs, at times inside the flight. For example
+`hour_changes = [[30, 22], [60, 12], [90, 22]]` after `hour = 12` flies 30 s of
+day, 30 s of night, 30 s of day, then night to the end. Set `trace = true`
 for movement tracing and a hang dump if presentation stalls.
 
 Without player input, the game cuts to its cinematic idle camera after about
