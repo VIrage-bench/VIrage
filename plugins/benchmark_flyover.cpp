@@ -387,6 +387,9 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     if ((weather || weather_after_half) && !check_natives(events, weather_natives)) return false;
     if (smooth && !actor && !check_natives(events, smooth_natives)) return false;
     if (actor && !check_natives(events, actor_natives)) return false;
+    // Modified by Stellarr Studio: camera motion moves the character with the title's teleport too.
+    const char* camera_teleport_natives[] = {"START_PLAYER_TELEPORT", "GET_PLAYER_INDEX", "GET_ENTITY_HEADING"};
+    if (camera_motion && !check_natives(events, camera_teleport_natives)) return false;
     if (camera_motion && (!check_natives(events, script_camera_natives)
                           || !check_natives(events, camera_motion_natives))) return false;
     constexpr unsigned long unset_density = 1001;
@@ -431,7 +434,9 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
     events.emit("pass", std::to_string(current_pass).c_str(), anchor);
     if (weather) set_weather(weather);
     std::optional<FrozenPlayer> frozen;
-    if (!observe_only && !actor) frozen.emplace(ped);
+    // Modified by Stellarr Studio: camera motion freezes the character once it is at the
+    // start (below), as actor motion does, not before it is moved.
+    if (!observe_only && !actor && !camera_motion) frozen.emplace(ped);
     const bool from_spawn = (observe_only && !input_reposition)
         || scenario_setting("BENCHMARK_FLIGHT_FROM_SPAWN", 0) == 1
         || (smooth && distance(anchor, start) <= position_tolerance);
@@ -440,13 +445,24 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
         events.emit("setup", "spawn", anchor);
     } else {
         events.emit("setup", "teleport", start);
-        if (actor) {
+        // Modified by Stellarr Studio: camera motion moves the character as actor motion
+        // does, with the title's own teleport and the same wait. SET_ENTITY_COORDS(_NO_OFFSET) from the plugin
+        // tick could wait for ever on one of the character's update jobs (queued behind the script update
+        // the tick runs in), and the title's watchdog stopped the game. Already at the start: not moved.
+        const bool camera_at_start = camera_motion && distance(player_position(), start) <= position_tolerance;
+        if (camera_at_start) {
+            // nothing to move
+        } else if (actor || camera_motion) {
             N::PLAYER::START_PLAYER_TELEPORT(N::PLAYER::GET_PLAYER_INDEX(), start,
                 N::ENTITY::GET_ENTITY_HEADING(ped), false, false, false, false, false, false);
             const auto teleport = ticks();
             double ready_since = -1;
             while (events.since(teleport) < 20) {
                 next_tick();
+                // Modified by Stellarr Studio: a camera start is the camera's place, often in
+                // the air: camera motion freezes the character on the tick it gets there, before it falls.
+                if (camera_motion && !observe_only && !frozen
+                    && distance(player_position(), start) <= position_tolerance) frozen.emplace(ped);
                 const auto elapsed = events.since(teleport);
                 if (distance(player_position(), start) > position_tolerance || !can_move_player(ped)) {
                     ready_since = -1;
@@ -459,6 +475,12 @@ bool run_pass(const Events& events, shvi_entity_ref ped, N::Vec3 anchor, bool fi
             move_player(ped, start, smooth);
         }
     }
+    // Modified by Stellarr Studio: camera motion freezes the character now that it is there
+    // (if the wait above did not). Should the title's teleport have left it away from the start, it is put
+    // there as before, frozen.
+    if (camera_motion && !observe_only && !frozen) frozen.emplace(ped);
+    if (camera_motion && !from_spawn && distance(player_position(), start) > position_tolerance)
+        move_player(ped, start, smooth);
     if (actor) {
         frozen.emplace(ped);
         if (!from_spawn && (distance(player_position(), start) > position_tolerance
