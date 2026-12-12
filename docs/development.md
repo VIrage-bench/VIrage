@@ -8,6 +8,7 @@
 | [tracks/](../tracks/) | Built-in routes, timing and starting conditions |
 | [plugins/](../plugins/) | C++ scenarios and shared functions |
 | [present-probe.inc](../present-probe.inc) | Capture DXGI presentation calls |
+| [tests/](../tests/) | Tests that run without the game, and the check of built binaries |
 | [Specification](../specs/001-reproducible-benchmark/spec.md) | Scope and acceptance criteria in the Spec Kit source |
 
 ## VS Code
@@ -26,10 +27,22 @@ uv run --locked ruff check
 uv run --locked ruff format --check
 uv run --locked python -m py_compile record.py prepare_tools.py track_config.py path_tool.py
 uv run --locked python record.py --help
+uv run --locked pytest
 git diff --check
 ~~~
 
-Ruff is installed with the development dependencies. To fix lint issues
+The tests check the tracks, the frame statistics and the exit codes, and run
+`record.py` against a fake port that finishes, crashes, freezes or reports an
+error. They do not replace a reference run in the game.
+
+`test_reference_is_unchanged` pins the `track.sha256` of `virage-reference`.
+If you change that track or one of its zones on purpose, update the value in
+`tests/test_tracks.py`: results from before the change are no longer comparable.
+
+[CI](../.github/workflows/ci.yml) runs these checks on every pull request and
+on `main`. It also builds ScriptHook and the plugins from scratch.
+
+Ruff and pytest are installed with the development dependencies. To fix lint issues
 that Ruff can fix safely and then format the Python code, run:
 
 ~~~powershell
@@ -37,7 +50,7 @@ uv run --locked ruff check --fix
 uv run --locked ruff format
 ~~~
 
-After changing a plugin or probe, use `uv run --locked python prepare_tools.py` to rebuild without launching the game. See [build prerequisites](usage.md#install-from-a-checkout).
+After changing a plugin or probe, use `uv run --locked python prepare_tools.py` to rebuild without launching the game, then `uv run --locked python tests/check_tools.py` to check that every binary loads and needs no Visual C++ runtime. See [build prerequisites](usage.md#install-from-a-checkout).
 
 For collection changes, check the raw format, timestamps and whether partial data remains readable after an interruption. Changes to the in-game measurement path require a reference run under the [project constitution](../.specify/memory/constitution.md). [Spec Kit](https://github.com/github/spec-kit) manages project specifications.
 
