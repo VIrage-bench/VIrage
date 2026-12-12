@@ -9,20 +9,49 @@
 <p align="center">Performance results are easy to share. Comparing them is harder when the scene, route, settings or background load change between runs.</p>
 <p align="center">Built around a recent, widely known retail game, VIrage replays the same tests under recorded conditions, keeps the raw results and lets teams add their own measurements. It gives people and AI tools a shared format for running more tests, spotting regressions and comparing results.</p>
 
-## Prerequisites
+## What you need
 
-Git, uv and the Build Tools are only needed to run VIrage from a checkout. A
-[release](docs/usage.md#install-a-release) already contains the built tools.
+| Requirement | Why |
+| --- | --- |
+| Windows 10/11 x64 | The port, the game and the load sampler are Windows-only |
+| A port that can load DLLs (`VICTORY_LOAD_DLLS`) | Runs the game and loads ScriptHook |
+| The game's Xbox 1.0.2.1 files | `--game` points to `game_scarlett_master.exe` in that folder |
+| Optional: a reference save (`<title id>/saves`) | Every pass starts from the same state |
+
+The port must include our fix for game saves: without it, an editor or any
+tool watching the repository can make the game's autosave fail during a run,
+and the game then blocks on its save-failed screen. See
+[Troubleshooting](docs/troubleshooting.md#victory-could-not-write-a-game-save).
+
+There are two ways to run VIrage. Both take the same options and write the same results:
+
+- [With `virage.exe`](#run-with-virageexe): nothing else to install. Start here to run benchmarks.
+- [From the sources](#run-from-the-sources): to change VIrage, its tracks or its plugins.
+
+## Run with virage.exe
+
+1. Download `virage-v<version>-win-x64.zip` from the
+   [latest release](https://github.com/VIrage-bench/VIrage/releases/latest) and unpack it.
+   ScriptHook VI and the plugins are included: do not install them separately.
+2. Open PowerShell in the unpacked folder and run:
+
+~~~powershell
+.\virage.exe --track virage-reference --executable 'D:\Victory\victory.exe' `
+    --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
+~~~
+
+The executables are not signed, so Windows or an antivirus may warn about them.
+See [Install a release](docs/usage.md#install-a-release) to check the download.
+
+## Run from the sources
+
+### Prerequisites
 
 | Requirement | Why | Install |
 | --- | --- | --- |
-| Windows 10/11 x64 | The port, the game and the load sampler are Windows-only | — |
 | [Git](https://git-scm.com/) | `prepare_tools.py` fetches the pinned ScriptHook VI revision | `winget install --id Git.Git -e` |
 | [uv](https://docs.astral.sh/uv/) | Installs Python 3.12 and the locked dependencies | `winget install --id astral-sh.uv -e` |
 | Visual Studio 2022 Build Tools: **Desktop development with C++** (MSVC x64, Windows SDK, CMake) | Builds ScriptHook VI and the benchmark plugins | see below |
-| A Victory build that supports `VICTORY_LOAD_DLLS` | Runs the game and loads ScriptHook | build it from the port's repository |
-| The game's Xbox 1.0.2.1 files | `--game` points to `game_scarlett_master.exe` in that folder | your own copy |
-| Optional: a reference save (`<title id>/saves`) | Every pass starts from the same state | your own save |
 
 Install the tools in one go from a PowerShell window. Accept the UAC prompt
 for the Build Tools, then open a new terminal so `git` and `uv` are on PATH.
@@ -46,21 +75,21 @@ uv --version
 The last command must print a Build Tools folder. If it prints nothing, open
 Visual Studio Installer, modify Build Tools and tick **Desktop development with C++**.
 
-The port must include our fix for game saves: without it, an editor or any
-tool watching the repository can make the game's autosave fail during a run,
-and the game then blocks on its save-failed screen. See
-[Troubleshooting](docs/troubleshooting.md#victory-could-not-write-a-game-save).
+### Build and run
 
-## Quick start
-
-With the [prerequisites](#prerequisites) installed, run these commands from the repository root.
+Run these commands in order. `prepare_tools.py`
+builds ScriptHook VI and the plugins.
 
 ~~~powershell
+git clone https://github.com/VIrage-bench/VIrage.git
+cd VIrage
 uv sync --locked
 uv run --locked python prepare_tools.py
 uv run --locked python record.py --track virage-reference --executable 'D:\Victory\victory.exe' `
     --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
 ~~~
+
+## What a run does
 
 The VIrage reference flies over six zones in one game launch, each
 starting at noon and ending at 22:00: four zones of about 300 m at 5 m/s, a
