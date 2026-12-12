@@ -239,6 +239,11 @@ def isolate_children():
 
 
 class LoadMonitor:
+    # Windows can take long to start its counters the first time after a boot.
+    FIRST_SAMPLE_SECONDS = 60
+    SAMPLE_SECONDS = 12
+    started = False
+
     def __init__(self, log_file, errors):
         self.process = subprocess.Popen(
             [
@@ -267,11 +272,14 @@ class LoadMonitor:
     def sample(self, phase, args, *exclude):
         excluded = {os.getpid(), self.process.pid, *exclude}
         try:
-            received = self.rows.get(timeout=12)
+            received = self.rows.get(
+                timeout=self.SAMPLE_SECONDS if self.started else self.FIRST_SAMPLE_SECONDS
+            )
         except queue.Empty as error:
             raise RunFailure("tooling", "Windows load counters stopped responding") from error
         if received is None:
             raise RunFailure("tooling", "Windows load counters unavailable; see load.stderr.log")
+        self.started = True
         timestamp, line = received
         data = json.loads(line)
         processes = [row for row in data["cpu"] if row["IDProcess"] not in excluded]
@@ -308,10 +316,13 @@ class LoadMonitor:
         return entry
 
     def wait_for_idle(self, args):
-        deadline = time.monotonic() + args.idle_timeout
+        deadline = None
         quiet = 0
-        while time.monotonic() < deadline:
+        while deadline is None or time.monotonic() < deadline:
             entry = self.sample("preflight", args)
+            if deadline is None:
+                # Starting the counters does not count as waiting for the PC to be idle.
+                deadline = time.monotonic() + args.idle_timeout
             quiet = 0 if entry["overloaded"] else quiet + 1
             if quiet >= 2:
                 return
