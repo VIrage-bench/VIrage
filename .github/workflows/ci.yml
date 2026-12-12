@@ -28,7 +28,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked ruff check
       - run: uv run --locked ruff format --check
-      - run: uv run --locked python record.py --help
+      - run: uv run --locked virage --help
       - run: uv run --locked pytest
 
   package:

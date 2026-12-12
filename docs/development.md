@@ -2,13 +2,16 @@
 
 | File | Responsibility |
 | --- | --- |
-| [record.py](../record.py) | CLI, launch, supervision, load monitoring and reports |
+| [virage/record.py](../virage/record.py) | CLI, launch, supervision, load monitoring and reports |
 | [sample-load.ps1](../sample-load.ps1) | Windows CPU and GPU load sampling |
+| [virage/track_config.py](../virage/track_config.py) | Read and validate tracks |
+| [record.py](../record.py) | Run `virage` from a checkout |
 | [prepare_tools.py](../prepare_tools.py) | Fetch, verify and build the pinned ScriptHook VI revision |
 | [tracks/](../tracks/) | Built-in routes, timing and starting conditions |
 | [plugins/](../plugins/) | C++ scenarios and shared functions |
 | [present-probe.inc](../present-probe.inc) | Capture DXGI presentation calls |
-| [package.py](../package.py) | Build the release archives from the checkout |
+| [package.py](../package.py) | Build the release files: zip, wheel and sources |
+| [hatch_build.py](../hatch_build.py) | Put the built tools in the wheel |
 | [tests/](../tests/) | Tests that run without the game, and the check of built binaries |
 | [Specification](../specs/001-reproducible-benchmark/spec.md) | Scope and acceptance criteria in the Spec Kit source |
 
@@ -26,7 +29,7 @@ Even Better TOML formats TOML files on save, including files in `tracks/`.
 uv sync --locked
 uv run --locked ruff check
 uv run --locked ruff format --check
-uv run --locked python -m py_compile record.py prepare_tools.py track_config.py path_tool.py
+uv run --locked python -m compileall -q virage record.py prepare_tools.py path_tool.py package.py
 uv run --locked python record.py --help
 uv run --locked pytest
 git diff --check
@@ -58,8 +61,8 @@ For collection changes, check the raw format, timestamps and whether partial dat
 
 ## Publish a release
 
-A release holds `virage-v<version>-win-x64.zip`, the sources of everything in
-it and `SHA256SUMS`. ScriptHook VI is under the GPL, so always publish the
+A release holds `virage-v<version>-win-x64.zip`, the wheel for PyPI, the sources
+of everything in them and `SHA256SUMS`. ScriptHook VI is under the GPL, so always publish the
 source archive with the binaries.
 
 1. Set `version` in `pyproject.toml`, run `uv lock` and merge to `main`.
@@ -68,8 +71,16 @@ source archive with the binaries.
    **draft** release with the package CI checked and a provenance attestation.
 3. Download the zip from the draft and make a complete `virage-reference` run in
    the game with it. CI cannot do this.
-4. Publish the draft if the run is `complete`. Otherwise delete the draft, fix
+4. Publish the draft if the run is `complete`. The
+   [PyPI workflow](../.github/workflows/pypi.yml) then uploads that same wheel. Otherwise delete the draft, fix
    the problem and release a new version.
+
+A version cannot be uploaded to PyPI twice, even after deleting it.
+
+PyPI accepts the workflow as a trusted publisher, without a token. Set it up once,
+before the first upload: on PyPI, under *Publishing*, add a pending publisher for
+project `virage-bench`, owner `VIrage-bench`, repository `VIrage`, workflow
+`pypi.yml`, environment `pypi`.
 
 To build the same files in `dist/` and check them locally:
 

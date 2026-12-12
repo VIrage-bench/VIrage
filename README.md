@@ -14,18 +14,37 @@
 | Requirement | Why |
 | --- | --- |
 | Windows 10/11 x64 | The port, the game and the load sampler are Windows-only |
-| A port that can load DLLs (`VICTORY_LOAD_DLLS`) | Runs the game and loads ScriptHook |
+| A [port that can load DLLs](#the-port-must-load-dlls) | Runs the game and loads ScriptHook |
 | The game's Xbox 1.0.2.1 files | `--game` points to `game_scarlett_master.exe` in that folder |
 | Optional: a reference save (`<title id>/saves`) | Every pass starts from the same state |
 
-The port must include our fix for game saves: without it, an editor or any
+### The port must load DLLs
+
+VIrage drives the camera from inside the game, through ScriptHook VI. The port
+has to bring that DLL into the game's process, so **not every port works**:
+
+- The port must support `VICTORY_LOAD_DLLS`: an environment variable that lists
+  DLLs to load once the game is mapped in memory, before its code runs. The port
+  also calls the `victory_on_title_mapped` function each of them exports.
+- You have nothing to set or install. VIrage ships its own ScriptHook VI, sets
+  the variable for the run and leaves the game and port folders untouched.
+- Victory does not have this originally. Use a build that includes it, or apply
+  ScriptHook VI's [`load_host_dlls.patch`](https://github.com/modpapi/scripthook-vi/blob/main/hosts/victory/load_host_dlls.patch)
+  (about 60 lines) and rebuild. Kelvaroq's engine supports it as `KELVAROQ_LOAD_DLLS`,
+  which VIrage sets too.
+- With a port that cannot load DLLs, the game starts but the benchmark never
+  does: the run ends with `startup_timeout` after five minutes.
+- Do not load another script hook or trainer in the same run.
+
+The port must also include our fix for game saves: without it, an editor or any
 tool watching the repository can make the game's autosave fail during a run,
 and the game then blocks on its save-failed screen. See
 [Troubleshooting](docs/troubleshooting.md#victory-could-not-write-a-game-save).
 
-There are two ways to run VIrage. Both take the same options and write the same results:
+There are three ways to run VIrage. All take the same options and write the same results:
 
 - [With `virage.exe`](#run-with-virageexe): nothing else to install. Start here to run benchmarks.
+- [With the Python package](#run-with-the-python-package): one command if you have uv.
 - [From the sources](#run-from-the-sources): to change VIrage, its tracks or its plugins.
 
 ## Run with virage.exe
@@ -42,6 +61,22 @@ There are two ways to run VIrage. Both take the same options and write the same 
 
 The executables are not signed, so Windows or an antivirus may warn about them.
 See [Install a release](docs/usage.md#install-a-release) to check the download.
+
+## Run with the Python package
+
+The [`virage-bench`](https://pypi.org/project/virage-bench/) package contains the
+same tools and tracks as the zip, for Windows x64. With
+[uv](https://docs.astral.sh/uv/) (`winget install --id astral-sh.uv -e`), nothing
+else is needed; uv gets Python itself:
+
+~~~powershell
+uvx virage-bench --track virage-reference --executable 'D:\Victory\victory.exe' `
+    --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
+~~~
+
+To compare runs, keep the same version: `uvx virage-bench@<version>`. To install
+the `virage` command instead, use `uv tool install virage-bench`, or
+`pip install virage-bench` with Python 3.12 or later.
 
 ## Run from the sources
 

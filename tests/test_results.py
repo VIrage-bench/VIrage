@@ -10,7 +10,7 @@ from argparse import Namespace
 
 import pytest
 
-import record
+from virage import record
 
 
 def test_interval_statistics():
@@ -72,6 +72,25 @@ def test_background_load_leaves_out_the_game(gpu, overloaded):
     assert entry["background_cpu_percent"] == pytest.approx(5)
     assert entry["background_gpu_busiest_engine_percent"] == gpu
     assert entry["invalid_gpu_counters"] == 1
+
+
+def test_slow_counters_are_awaited_once(monkeypatch):
+    waits = []
+
+    class Rows:
+        def get(self, timeout):
+            waits.append(timeout)
+            if len(waits) == 3:
+                raise queue.Empty
+            return (1, '{"cpu": [], "gpu": []}')
+
+    monitor = object.__new__(record.LoadMonitor)
+    monitor.process, monitor.rows, monitor.log_file = Namespace(pid=1), Rows(), io.StringIO()
+    limits = Namespace(max_background_cpu=15, max_background_gpu=20, idle_timeout=30)
+    monitor.wait_for_idle(limits)
+    with pytest.raises(record.RunFailure, match="stopped responding"):
+        monitor.sample("capture", limits)
+    assert waits == [60, 12, 12]
 
 
 def test_exit_codes_match_the_documentation():

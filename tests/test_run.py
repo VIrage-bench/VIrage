@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import record
+from virage import record
 
 FAKE_PORT = Path(__file__).with_name("fake_port.py")
 
