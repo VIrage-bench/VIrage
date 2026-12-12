@@ -124,7 +124,9 @@ def find_cmake(explicit):
     raise ValueError("Install CMake or pass its executable path with --cmake")
 
 
-def prepare(root, cmake):
+def prepare(root, cmake, sources_output=None):
+    """Build into `root`. With `sources_output`, always build, and copy there the exact
+    sources used: ScriptHook with our changes and the libraries CMake fetched."""
     root.mkdir(parents=True, exist_ok=True)
     probe = (ROOT / "present-probe.inc").read_text(encoding="utf-8")
     scenarios = ("benchmark_lighting", "benchmark_flyover", "benchmark_aircraft", "route_scout")
@@ -149,7 +151,8 @@ def prepare(root, cmake):
     bundle = root / "shvi"
     marker = bundle / "revision.txt"
     if (
-        marker.is_file()
+        sources_output is None
+        and marker.is_file()
         and marker.read_text(encoding="utf-8") == revision
         and all(
             (bundle / item).is_file()
@@ -247,6 +250,12 @@ def prepare(root, cmake):
             if name not in base["natives"]:
                 base["natives"][name] = extended["natives"][name]
         native_table.write_text(json.dumps(base, indent=2) + "\n", encoding="utf-8")
+        if sources_output:
+            ignore = shutil.ignore_patterns(".git")
+            shutil.copytree(project, sources_output / "scripthook-vi", ignore=ignore)
+            for library in sorted((build / "_deps").glob("*-src")):
+                name = library.name.removesuffix("-src")
+                shutil.copytree(library, sources_output / "libraries" / name, ignore=ignore)
         marker.write_text(revision, encoding="utf-8")
         print(f"ScriptHook VI: {bundle}")
 

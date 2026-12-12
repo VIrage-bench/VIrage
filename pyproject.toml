@@ -1,6 +1,6 @@
 [project]
 name = "virage-bench"
-version = "0.1.0"
+version = "0.2.0"
 description = "Reproducible benchmark runner for a recent, widely known retail game on Windows"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,6 +22,9 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
 dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+]
+release = [
+    "pyinstaller>=6.22.3",
 ]
 
 [tool.pytest.ini_options]
