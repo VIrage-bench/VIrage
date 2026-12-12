@@ -17,6 +17,13 @@ to it. Results go in `runs\` in the current folder. The executables are not
 signed, so Windows or an antivirus may warn about them. Compare the zip's
 `Get-FileHash` value with `SHA256SUMS` from the release page.
 
+## Install the Python package
+
+`uvx virage-bench` runs VIrage from [PyPI](https://pypi.org/project/virage-bench/)
+without installing it; `uv tool install virage-bench` or `pip install virage-bench`
+installs the `virage` command. The options are the same as for `record.py`. The
+package has the built tools and the tracks, and only exists for Windows x64.
+
 ## Install from a checkout
 
 Install the [prerequisites](../README.md#prerequisites) first: Git, uv and Visual Studio 2022 Build Tools with **Desktop development with C++** (x64 compiler, Windows SDK, CMake), all available through winget. CMake can also come from PATH.
@@ -36,7 +43,7 @@ uv selects Python 3.12 from `.python-version`. The runner uses the Python standa
 
 ## Record with Victory
 
-Pass the port executable as `--executable` and the main game executable as `--game`. VIrage uses the latter’s parent directory for the game files. Both paths are required. Use a Victory-compatible port with `VICTORY_LOAD_DLLS` support, the supported title’s Xbox 1.0.2.1 files and optionally a local `<title-id>/saves` directory. Keep local inputs under `local/` and captures under `runs/`. Git ignores both directories.
+Pass the port executable as `--executable` and the main game executable as `--game`. VIrage uses the latter’s parent directory for the game files. Both paths are required. Use a Victory-compatible port that [can load DLLs](../README.md#the-port-must-load-dlls), the supported title’s Xbox 1.0.2.1 files and optionally a local `<title-id>/saves` directory. Keep local inputs under `local/` and captures under `runs/`. Git ignores both directories.
 
 ~~~powershell
 uv run --locked python record.py --track virage-reference --executable 'D:\Victory\victory.exe' `

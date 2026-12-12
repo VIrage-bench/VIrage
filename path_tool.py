@@ -21,7 +21,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from track_config import check_camera_samples, read_camera_path
+from virage.track_config import check_camera_samples, read_camera_path
 
 PATH_HEADER = "[path]"
 NOTE = "# Camera path written by path_tool.py, not by hand; the run replays it as it is."

@@ -1,5 +1,6 @@
 # On a v* tag: run CI, then put the package it built and checked in a draft release.
-# A maintainer runs virage-reference in the game with that package, then publishes.
+# A maintainer runs virage-reference in the game with that package, then publishes,
+# which also sends the wheel to PyPI (pypi.yml).
 name: Release
 
 on:
@@ -46,11 +47,13 @@ jobs:
         working-directory: dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.zip
+          subject-path: |
+            dist/*.zip
+            dist/*.whl
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.whl dist/SHA256SUMS \
             --draft --verify-tag --generate-notes --title "VIrage $GITHUB_REF_NAME"

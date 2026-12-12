@@ -10,7 +10,7 @@ from argparse import Namespace
 
 import pytest
 
-import record
+from virage import record
 
 
 def test_interval_statistics():

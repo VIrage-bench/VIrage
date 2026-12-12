@@ -3,8 +3,8 @@
 import pytest
 from conftest import PASSES, ROUTE
 
-from record import ROOT, TRACKS
-from track_config import camera_path_csv, read_camera_path, read_track
+from virage.record import ROOT, TRACKS
+from virage.track_config import camera_path_csv, read_camera_path, read_track
 
 BUILT_IN = sorted(TRACKS.rglob("*.toml"))
 

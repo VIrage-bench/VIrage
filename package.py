@@ -1,9 +1,10 @@
-"""Build the Windows release: virage.exe with its tools, the sources and checksums."""
+"""Build the release: virage.exe with its tools, the wheel, the sources and checksums."""
 
 import argparse
 import hashlib
 import importlib.metadata
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import tomllib
 from pathlib import Path
 
 from prepare_tools import REVISION, prepare
-from track_config import read_track
+from virage.track_config import read_track
 
 ROOT = Path(__file__).resolve().parent
 
@@ -104,6 +105,14 @@ def package(output, cmake):
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
         )
 
+        # The wheel carries the same tools and licenses as the zip.
+        subprocess.run(
+            ["uv", "build", "--wheel", "--out-dir", work / "wheel", ROOT],
+            env=os.environ | {"VIRAGE_BUNDLE": str(app)},
+            check=True,
+        )
+        [wheel] = (work / "wheel").glob("*.whl")
+
         # The working files rather than a commit: what was built, whatever its state.
         listed = git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
         for file in filter(None, listed):
@@ -126,6 +135,7 @@ def package(output, cmake):
             Path(shutil.make_archive(output / folder.name, "zip", work, folder.name))
             for folder in (app, sources)
         ]
+        archives.append(Path(shutil.copy2(wheel, output)))
     (output / "SHA256SUMS").write_text(
         "".join(f"{digest(path)}  {path.name}\n" for path in archives),
         encoding="utf-8",

@@ -1,5 +1,5 @@
-"""Check a release as a player gets it: unpack the zip, then run virage.exe against
-the fake port with only Windows on PATH.
+"""Check a release as a player gets it: unpack the zip and install the wheel, then run
+each against the fake port with only Windows on PATH.
 
 python tests/check_package.py [dist]
 """
@@ -32,6 +32,44 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def check_runner(work, virage, tools):
+    """A whole run against the fake port, the built-in tracks and the tools' binaries."""
+    work.mkdir(exist_ok=True)
+    port, game = work / "port.cmd", work / "game/game.exe"
+    port.write_text(f'@"{sys.executable}" "{FAKE_PORT}"\n', encoding="ascii")
+    game.parent.mkdir()
+    game.touch()
+    (work / "track.toml").write_text(TRACK, encoding="utf-8")
+    windows = Path(os.environ["SystemRoot"])
+    path = [windows / "System32", windows / "System32/WindowsPowerShell/v1.0"]
+    environment = {k: v for k, v in os.environ.items() if not k.upper().startswith("PYTHON")}
+    environment.update(PATH=os.pathsep.join(map(str, path)), FAKE_PORT_MODE="packaged")
+    command = [virage, "--executable", port, "--game", game]
+    # The real load sampler runs, but a busy build machine must not fail the check.
+    command += ["--track", "track.toml", "--max-background-cpu", "100"]
+    command += ["--max-background-gpu", "100"]
+    code = subprocess.run(command, cwd=work, env=environment, timeout=180).returncode
+    [run] = (work / "runs").iterdir()
+    report = json.loads((run / "run.json").read_text(encoding="utf-8"))
+    errors = (run / "load.stderr.log").read_text(encoding="utf-8", errors="replace")
+    assert code == 0, f"exit code {code}: {report.get('reason')}\n{errors}"
+    assert report["status"] == "complete"
+    revision = (tools / "shvi/revision.txt").read_text(encoding="utf-8").split()
+    assert [report["build"]["hook_revision"], report["build"]["hook_patch"]] == revision
+    log = (run / "victory.log").read_text(encoding="utf-8")
+    assert "inherited: '' []" in log, f"the game inherits PyInstaller settings: {log}"
+
+    # The built-in tracks are found wherever it is started: past them, the game is missing.
+    command = [virage, "--executable", "absent", "--game", "absent"]
+    result = subprocess.run(
+        [*command, "--track", "virage-reference"], cwd=work, env=environment, capture_output=True
+    )
+    assert result.returncode == 2
+    assert b"pass 6/6 fast-drive" in result.stdout, result.stderr
+    # In a process of its own: Windows cannot delete DLLs this one has loaded.
+    subprocess.run([sys.executable, __file__, "--tools", tools], check=True)
+
+
 def main(dist):
     for line in (dist / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
         expected, name = line.split("  ")
@@ -49,42 +87,25 @@ def main(dist):
         for name, expected in manifest["files"].items():
             assert digest(app / name) == expected, f"{name} does not match the manifest"
 
-        port, game = work / "port.cmd", work / "game/game.exe"
-        port.write_text(f'@"{sys.executable}" "{FAKE_PORT}"\n', encoding="ascii")
-        game.parent.mkdir()
-        game.touch()
-        (work / "track.toml").write_text(TRACK, encoding="utf-8")
-        windows = Path(os.environ["SystemRoot"])
-        path = [windows / "System32", windows / "System32/WindowsPowerShell/v1.0"]
-        environment = {k: v for k, v in os.environ.items() if not k.upper().startswith("PYTHON")}
-        environment.update(PATH=os.pathsep.join(map(str, path)), FAKE_PORT_MODE="packaged")
-        command = [app / "virage.exe", "--executable", port, "--game", game]
-        # The real load sampler runs, but a busy build machine must not fail the check.
-        command += ["--track", "track.toml", "--max-background-cpu", "100"]
-        command += ["--max-background-gpu", "100"]
-        code = subprocess.run(command, cwd=work, env=environment, timeout=180).returncode
-        [run] = (work / "runs").iterdir()
-        report = json.loads((run / "run.json").read_text(encoding="utf-8"))
-        errors = (run / "load.stderr.log").read_text(encoding="utf-8", errors="replace")
-        assert code == 0, f"exit code {code}: {report.get('reason')}\n{errors}"
-        assert report["status"] == "complete"
-        assert report["build"]["hook_patch"] == manifest["hook_patch"]
-        log = (run / "victory.log").read_text(encoding="utf-8")
-        assert "inherited: '' []" in log, f"the game inherits PyInstaller settings: {log}"
+        check_runner(work, app / "virage.exe", app / "tools")
 
-        # The built-in tracks are found next to virage.exe: past them, the game is missing.
-        command = [app / "virage.exe", "--executable", "absent", "--game", "absent"]
-        result = subprocess.run(
-            [*command, "--track", "virage-reference"],
-            cwd=work,
-            env=environment,
-            capture_output=True,
+        # The wheel, installed in an environment of its own.
+        [wheel] = dist.glob("*.whl")
+        environment = Path(temporary) / "venv"
+        python = environment / "Scripts/python.exe"
+        subprocess.run(["uv", "venv", "--quiet", environment], check=True)
+        subprocess.run(
+            ["uv", "pip", "install", "--quiet", "--python", python, wheel.resolve()], check=True
         )
-        assert result.returncode == 2
-        assert b"pass 6/6 fast-drive" in result.stdout, result.stderr
-        # In a process of its own: Windows cannot delete DLLs this one has loaded.
-        subprocess.run([sys.executable, __file__, "--tools", app / "tools"], check=True)
-    print(f"{archive.name}: OK")
+        package = environment / "Lib/site-packages/virage"
+        check_runner(
+            Path(temporary) / "wheel", environment / "Scripts/virage.exe", package / "tools"
+        )
+        assert digest(package / "tools/shvi/shvi_core.dll") == digest(
+            app / "tools/shvi/shvi_core.dll"
+        )
+        assert (package / "licenses/ScriptHook-VI.txt").is_file()
+    print(f"{archive.name}, {wheel.name}: OK")
 
 
 if __name__ == "__main__":
