@@ -1,5 +1,22 @@
 # Install and use VIrage
 
+## Install a release
+
+Download `virage-v<version>-win-x64.zip` from the
+[releases page](https://github.com/VIrage-bench/VIrage/releases) and unpack it.
+It needs no Python, Git or Build Tools. Run `virage.exe` with the options this
+guide gives for `record.py`:
+
+~~~powershell
+.\virage.exe --track virage-reference --executable 'D:\Victory\victory.exe' `
+    --game 'D:\Game\game_scarlett_master.exe' --save 'D:\Saves\7952987A\saves'
+~~~
+
+Keep the folder together: `virage.exe` uses the `tools` and `tracks` folders next
+to it. Results go in `runs\` in the current folder. The executables are not
+signed, so Windows or an antivirus may warn about them. Compare the zip's
+`Get-FileHash` value with `SHA256SUMS` from the release page.
+
 ## Install from a checkout
 
 Install the [prerequisites](../README.md#prerequisites) first: Git, uv and Visual Studio 2022 Build Tools with **Desktop development with C++** (x64 compiler, Windows SDK, CMake), all available through winget. CMake can also come from PATH.

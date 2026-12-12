@@ -8,6 +8,7 @@
 | [tracks/](../tracks/) | Built-in routes, timing and starting conditions |
 | [plugins/](../plugins/) | C++ scenarios and shared functions |
 | [present-probe.inc](../present-probe.inc) | Capture DXGI presentation calls |
+| [package.py](../package.py) | Build the release archives from the checkout |
 | [tests/](../tests/) | Tests that run without the game, and the check of built binaries |
 | [Specification](../specs/001-reproducible-benchmark/spec.md) | Scope and acceptance criteria in the Spec Kit source |
 
@@ -40,7 +41,8 @@ If you change that track or one of its zones on purpose, update the value in
 `tests/test_tracks.py`: results from before the change are no longer comparable.
 
 [CI](../.github/workflows/ci.yml) runs these checks on every pull request and
-on `main`. It also builds ScriptHook and the plugins from scratch.
+on `main`. It also builds the
+release package from scratch and runs it on another machine against the fake port.
 
 Ruff and pytest are installed with the development dependencies. To fix lint issues
 that Ruff can fix safely and then format the Python code, run:
@@ -53,6 +55,28 @@ uv run --locked ruff format
 After changing a plugin or probe, use `uv run --locked python prepare_tools.py` to rebuild without launching the game, then `uv run --locked python tests/check_tools.py` to check that every binary loads and needs no Visual C++ runtime. See [build prerequisites](usage.md#install-from-a-checkout).
 
 For collection changes, check the raw format, timestamps and whether partial data remains readable after an interruption. Changes to the in-game measurement path require a reference run under the [project constitution](../.specify/memory/constitution.md). [Spec Kit](https://github.com/github/spec-kit) manages project specifications.
+
+## Publish a release
+
+A release holds `virage-v<version>-win-x64.zip`, the sources of everything in
+it and `SHA256SUMS`. ScriptHook VI is under the GPL, so always publish the
+source archive with the binaries.
+
+1. Set `version` in `pyproject.toml`, run `uv lock` and merge to `main`.
+2. Push the tag `v<version>` on that commit. The
+   [release workflow](../.github/workflows/release.yml) runs CI, then creates a
+   **draft** release with the package CI checked and a provenance attestation.
+3. Download the zip from the draft and make a complete `virage-reference` run in
+   the game with it. CI cannot do this.
+4. Publish the draft if the run is `complete`. Otherwise delete the draft, fix
+   the problem and release a new version.
+
+To build the same files in `dist/` and check them locally:
+
+~~~powershell
+uv run --locked --group release python package.py
+uv run --locked python tests/check_package.py
+~~~
 
 ## Diagnose a flyover freeze
 

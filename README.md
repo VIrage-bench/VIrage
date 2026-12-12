@@ -11,6 +11,9 @@
 
 ## Prerequisites
 
+Git, uv and the Build Tools are only needed to run VIrage from a checkout. A
+[release](docs/usage.md#install-a-release) already contains the built tools.
+
 | Requirement | Why | Install |
 | --- | --- | --- |
 | Windows 10/11 x64 | The port, the game and the load sampler are Windows-only | — |

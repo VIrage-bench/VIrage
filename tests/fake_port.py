@@ -3,6 +3,7 @@
 record.py reads durations from event timestamps, so an 8 s flight is written at once.
 """
 
+import ctypes
 import json
 import os
 import sys
@@ -73,4 +74,11 @@ for index in range(1, count + 1):
     now = start + 4 * quarter
     event("finish", "flyover", now)
 event("finish", "session", now + 1)
+if mode == "packaged":
+    # For tests/check_package.py: what the game would inherit from virage.exe.
+    folder = ctypes.create_unicode_buffer(32768)
+    ctypes.windll.kernel32.GetDllDirectoryW(len(folder), folder)
+    leaked = [name for name in os.environ if name.upper().startswith("_PYI_")]
+    print(f"inherited: {folder.value!r} {leaked}", flush=True)
+    sys.exit()
 wait_to_be_stopped()
