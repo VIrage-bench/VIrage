@@ -55,6 +55,17 @@ if mode == "silent":
 if mode == "save_failed":
     print("xgamesave: game save dir=C:/save: access denied", flush=True)
     wait_to_be_stopped()
+if secondary := os.environ.get("FAKE_PORT_LOG_FILE"):
+    secondary_path = Path(secondary)
+    secondary_path.parent.mkdir(parents=True, exist_ok=True)
+    secondary_path.write_text("MiniXS play log start\n", encoding="utf-8")
+    print(f"MiniXS v2.2.0-rc.2 | Log: {secondary_path}", flush=True)
+    if mode == "save_failed_secondary":
+        with secondary_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(
+                "2026-12-14T12:00:00Z ERROR larp_hle::modules::xgamesave: game save: failed\n"
+            )
+        wait_to_be_stopped()
 
 now = time.perf_counter_ns()
 event("anchor", "player", now)

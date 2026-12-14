@@ -56,6 +56,52 @@ PORT_SETTINGS = ("GAME_DIR", "DATA_DIR", "CACHE_DIR", "KEYS", "KEYS_FILE")
 # take --load-dlls-env, --env-prefix or --mods-dir (docs/usage.md, "Other ports").
 DEFAULT_LOAD_DLLS_ENV = ("VICTORY_LOAD_DLLS", "KELVAROQ_LOAD_DLLS")
 DEFAULT_ENV_PREFIXES = ("VICTORY_", "KELVAROQ_")
+LARP_LOAD_DLLS_ENV = ("LARP_LOAD_DLLS", "VICTORY_LOAD_DLLS")
+LARP_ENV_PREFIXES = ("LARP_", "VICTORY_")
+LARP_PLAY_FLAGS = frozenset(
+    {
+        "--res",
+        "--dlss",
+        "--framegen",
+        "--framegen-ready",
+        "--fg-type",
+        "--fps",
+        "--series-s",
+        "--preload",
+        "--set",
+    }
+)
+
+
+def is_larp_port(executable):
+    """True for `MiniXS.exe` / `larp.exe` and versioned variants."""
+    stem = executable.stem.lower()
+    return stem in {"larp", "minixs"} or stem.startswith(("larp-", "larp_", "minixs-", "minixs_"))
+
+
+def build_port_command(executable, game_exe, target_args, title_args):
+    """Build `(subcommand, argv)` for launching the port.
+
+    MiniXS/larp accepts both `run <game> --execute` and `play <game>` (chosen
+    when `--arg=play` is first or when `play`-only flags such as `--res`,
+    `--dlss`, or `--fps` are passed).
+    """
+    args = list(target_args)
+    if is_larp_port(executable) and (
+        (args and args[0] == "play") or any(arg.split("=", 1)[0] in LARP_PLAY_FLAGS for arg in args)
+    ):
+        if args and args[0] == "play":
+            args = args[1:]
+        command = [executable, "play", game_exe, *args]
+        subcommand = "play"
+    else:
+        command = [executable, "run", game_exe, "--execute", *args]
+        subcommand = "run"
+    if title_args:
+        command += ["--", *title_args]
+    return subcommand, command
+
+
 # ScriptHook writes shvi/shvi.log as it starts: without it after this long, the port did
 # not load it.
 HOOK_TIMEOUT_SECONDS = 90
@@ -403,33 +449,68 @@ def nudge_camera(run):
         keys.write("J 0.150 0.000\nL 0.150 0.150\n")
 
 
+class _LogTail:
+    """Incrementally read complete lines from an append-only byte log."""
+
+    def __init__(self, path):
+        self.path = path
+        self.offset = 0
+        self.rest = b""
+
+    def read_lines(self):
+        try:
+            with self.path.open("rb") as file:
+                file.seek(self.offset)
+                data = self.rest + file.read()
+        except OSError:
+            return []
+        self.offset += len(data) - len(self.rest)
+        lines = data.split(b"\n")
+        self.rest = lines.pop()
+        return lines
+
+
+def extract_port_log_path(victory_log):
+    """Return a secondary log path printed by `MiniXS.exe play` (`... | Log: <path>`)."""
+    try:
+        text = victory_log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if match := re.search(r"(?:^|\|\s*)Log:\s+(.+\.log)\s*$", line.strip()):
+            return Path(match.group(1).strip())
+    return None
+
+
 class SaveWatch:
-    """Notices when Victory fails to write a game save.
+    """Notices when the port fails to write a game save.
 
     The game then shows a "save failed" screen that waits for a button and
     covers the scene, so frames measured from then on are not the flight.
     """
 
-    MARKER = b"xgamesave: game save dir="
+    MARKERS = (b"xgamesave: game save dir=", b"game save: failed")
 
     def __init__(self, log):
-        self.log = log
-        self.offset = 0
-        self.rest = b""
+        self.primary = _LogTail(log)
+        self.secondary = None
 
     def failure(self):
-        try:
-            with self.log.open("rb") as file:
-                file.seek(self.offset)
-                data = self.rest + file.read()
-        except OSError:
-            return None
-        self.offset += len(data) - len(self.rest)
-        lines = data.split(b"\n")
-        self.rest = lines.pop()
-        for line in lines:
-            if self.MARKER in line:
-                return line[line.index(self.MARKER) :].decode("utf-8", "replace").strip()
+        for line in self.primary.read_lines():
+            if self.secondary is None:
+                text = line.decode("utf-8", "replace").strip()
+                if match := re.search(r"(?:^|\|\s*)Log:\s+(.+\.log)\s*$", text):
+                    candidate = Path(match.group(1).strip())
+                    if candidate != self.primary.path:
+                        self.secondary = _LogTail(candidate)
+            for marker in self.MARKERS:
+                if marker in line:
+                    return line[line.index(marker) :].decode("utf-8", "replace").strip()
+        if self.secondary is not None:
+            for line in self.secondary.read_lines():
+                for marker in self.MARKERS:
+                    if marker in line:
+                        return line[line.index(marker) :].decode("utf-8", "replace").strip()
         return None
 
 
@@ -798,8 +879,12 @@ def record(args, passes):
     title_settings = args.title_settings.resolve(strict=True) if args.title_settings else None
     if title_settings and not title_settings_files(title_settings):
         raise ValueError(f"--title-settings: no game or profile settings in {title_settings}")
-    load_dlls_env = args.load_dlls_env or list(DEFAULT_LOAD_DLLS_ENV)
-    env_prefixes = args.env_prefix or list(DEFAULT_ENV_PREFIXES)
+    larp_port = is_larp_port(executable)
+    load_dlls_env = args.load_dlls_env or list(
+        LARP_LOAD_DLLS_ENV if larp_port else DEFAULT_LOAD_DLLS_ENV
+    )
+    env_prefixes = args.env_prefix or list(LARP_ENV_PREFIXES if larp_port else DEFAULT_ENV_PREFIXES)
+    subcommand, command = build_port_command(executable, game_exe, args.target_arg, args.title_arg)
     mods_dir = args.mods_dir.resolve(strict=True) if args.mods_dir else None
     if mods_dir and not mods_dir.is_dir():
         raise ValueError(f"--mods-dir: not a folder: {mods_dir}")
@@ -857,7 +942,9 @@ def record(args, passes):
     if args.wpr:
         report["diagnostic"] = True
         report["wpr"] = {"status": "pending"}
-    report["launch"].update(load_dlls_env=load_dlls_env, env_prefix=env_prefixes)
+    report["launch"].update(
+        load_dlls_env=load_dlls_env, env_prefix=env_prefixes, subcommand=subcommand
+    )
     save_report(report_path, report)
     game = monitor = None
     added = []
@@ -917,8 +1004,19 @@ def record(args, passes):
         for setting in ("VICTORY_KEYS_FROM", "VICTORY_INPUT_REPLAY"):
             environment.pop(setting, None)
         (run / "flight-input.txt").touch()
-        for prefix in ("VICTORY", "KELVAROQ"):
+        for prefix in ("VICTORY", "KELVAROQ", "LARP"):
             environment.pop(f"{prefix}_KEYS_FILE", None)
+        if larp_port or "LARP_" in env_prefixes or "LARP_LOAD_DLLS" in load_dlls_env:
+            environment.update(LARP_CONTROLS="keyboard", LARP_KEYS="")
+            for setting in (
+                "LARP_KEYS_FROM",
+                "LARP_INPUT_REPLAY",
+                "LARP_INPUT_SCRIPT",
+                "LARP_PRELOAD",
+            ):
+                environment.pop(setting, None)
+            if not mods_dir and "LARP_NO_MODS" not in first.port_environment:
+                environment["LARP_NO_MODS"] = "1"
         if any(settings.camera_nudge_s for settings in passes):
             report["scenario"]["camera_nudge_s"] = min(
                 settings.camera_nudge_s for settings in passes if settings.camera_nudge_s
@@ -970,9 +1068,6 @@ def record(args, passes):
                     ) from error
                 wpr_instance = instance
                 report["wpr"]["status"] = "recording"
-            command = [executable, "run", game_exe, "--execute", *args.target_arg]
-            if args.title_arg:
-                command += ["--", *args.title_arg]
             game = subprocess.Popen(
                 command, env=environment, cwd=run, stdout=game_log, stderr=subprocess.STDOUT
             )
@@ -1069,6 +1164,14 @@ def record(args, passes):
                     reason=f"Cannot read frame data: {error}",
                     failure={"code": "frame_data"},
                 )
+        port_log = extract_port_log_path(run / "victory.log")
+        if port_log and port_log.is_file() and port_log.resolve().parent != run.resolve():
+            target_log = run / port_log.name
+            try:
+                shutil.copy2(port_log, target_log)
+                report["launch"]["port_log"] = target_log.name
+            except OSError as error:
+                report.setdefault("cleanup_errors", []).append(f"Cannot copy {port_log}: {error}")
         report["finished_utc"] = datetime.now(UTC).isoformat()
         save_report(report_path, report)
     print(f"{report['status']}: {report_path}")

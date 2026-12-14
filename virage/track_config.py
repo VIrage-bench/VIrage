@@ -308,6 +308,16 @@ def check_environment(environment):
         "VICTORY_KEYS_FROM",
         "VICTORY_KEYS_FILE",
         "VICTORY_INPUT_REPLAY",
+        "LARP_GAME_DIR",
+        "LARP_DATA_DIR",
+        "LARP_LOAD_DLLS",
+        "LARP_CACHE_DIR",
+        "LARP_CONTROLS",
+        "LARP_KEYS",
+        "LARP_KEYS_FROM",
+        "LARP_KEYS_FILE",
+        "LARP_INPUT_REPLAY",
+        "LARP_INPUT_SCRIPT",
     }
     names = set()
     for key, value in environment.items():

@@ -61,17 +61,18 @@ def launch(tmp_path, monkeypatch, write_track):
     real_popen = subprocess.Popen
     games = []
     environments = []
+    commands = []
 
     def popen(command, **options):
-        assert command[0] == port
+        commands.append(command)
         environments.append(options.get("env") or {})
         games.append(real_popen([sys.executable, FAKE_PORT, *command[1:]], **options))
         return games[-1]
 
-    def start(mode, *extra):
+    def start(mode, *extra, executable=None):
         monkeypatch.setenv("FAKE_PORT_MODE", mode)
         arguments = {
-            "--executable": port,
+            "--executable": executable or port,
             "--game": files["game/game.exe"],
             "--tools": tmp_path / "tools",
             "--runs": tmp_path / "runs",
@@ -80,11 +81,12 @@ def launch(tmp_path, monkeypatch, write_track):
         line = [str(part) for pair in arguments.items() for part in pair]
         monkeypatch.setattr(sys, "argv", ["record.py", *line, *extra])
         code = record.main()
-        [report] = (tmp_path / "runs").glob("*/run.json")
+        [report] = sorted((tmp_path / "runs").glob("*/run.json"))
         assert all(game.poll() is not None for game in games), "the game was left running"
         return code, json.loads(report.read_text(encoding="utf-8"))
 
     start.environments = environments
+    start.commands = commands
     monkeypatch.setattr(record, "LoadMonitor", FakeMonitor)
     monkeypatch.setattr(record.subprocess, "Popen", popen)
     return start
@@ -249,3 +251,66 @@ def test_unknown_track_is_a_usage_error():
         capture_output=True,
     )
     assert result.returncode == 2
+
+
+def test_minixs_defaults_and_run_subcommand(launch, tmp_path, monkeypatch):
+    minixs = (tmp_path / "port/MiniXS.exe").resolve()
+    minixs.write_text("exe", encoding="utf-8")
+    monkeypatch.setenv("LARP_INPUT_SCRIPT", "leftover.txt")
+    monkeypatch.setenv("LARP_DATA_DIR", "leftover-data")
+    code, report = launch("complete", executable=minixs)
+    assert code == 0, report.get("reason")
+    [command] = launch.commands
+    [environment] = launch.environments
+    assert command[:4] == [minixs, "run", (tmp_path / "game/game.exe").resolve(), "--execute"]
+    assert report["launch"]["subcommand"] == "run"
+    assert report["launch"]["load_dlls_env"] == ["LARP_LOAD_DLLS", "VICTORY_LOAD_DLLS"]
+    assert report["launch"]["env_prefix"] == ["LARP_", "VICTORY_"]
+    assert environment["LARP_LOAD_DLLS"] == environment["VICTORY_LOAD_DLLS"]
+    assert environment["LARP_DATA_DIR"] == environment["VICTORY_DATA_DIR"]
+    assert environment["LARP_CONTROLS"] == "keyboard"
+    assert environment["LARP_KEYS"] == ""
+    assert environment["LARP_NO_MODS"] == "1"
+    assert "LARP_INPUT_SCRIPT" not in environment
+
+
+def test_minixs_play_subcommand_and_log_capture(launch, tmp_path, monkeypatch):
+    minixs = (tmp_path / "port/MiniXS.exe").resolve()
+    minixs.write_text("exe", encoding="utf-8")
+    external_log = tmp_path / "logs/minixs-play-20261214-120000.log"
+    monkeypatch.setenv("FAKE_PORT_LOG_FILE", str(external_log))
+    code, report = launch(
+        "complete",
+        "--arg=--res",
+        "--arg=1080p",
+        "--arg=--dlss",
+        "--arg=quality",
+        "--title-arg=-skipToIIS",
+        executable=minixs,
+    )
+    assert code == 0, report.get("reason")
+    [command] = launch.commands
+    assert command == [
+        minixs,
+        "play",
+        (tmp_path / "game/game.exe").resolve(),
+        "--res",
+        "1080p",
+        "--dlss",
+        "quality",
+        "--",
+        "-skipToIIS",
+    ]
+    assert report["launch"]["subcommand"] == "play"
+    assert report["launch"]["port_log"] == external_log.name
+    run_dir = Path(launch.environments[0]["BENCHMARK_RUN_DIR"])
+    assert (run_dir / external_log.name).is_file()
+
+
+def test_minixs_play_detects_save_failure_from_secondary_log(launch, tmp_path, monkeypatch):
+    minixs = (tmp_path / "port/MiniXS.exe").resolve()
+    minixs.write_text("exe", encoding="utf-8")
+    external_log = tmp_path / "logs/minixs-play-20261214-120001.log"
+    monkeypatch.setenv("FAKE_PORT_LOG_FILE", str(external_log))
+    code, report = launch("save_failed_secondary", "--arg=play", executable=minixs)
+    assert (code, report["failure"]["code"]) == (15, "save_failed"), report.get("reason")
