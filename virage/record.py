@@ -19,7 +19,14 @@ from itertools import pairwise
 from pathlib import Path
 from uuid import uuid4
 
-from virage.inject import inject, pe_identity, title_code_running
+from virage.inject import (
+    inject,
+    kill_process,
+    pe_identity,
+    process_alive,
+    process_tree,
+    title_code_running,
+)
 from virage.track_config import camera_path_csv, include_path, read_track
 
 # True in virage.exe, the runner packaged with its own Python.
@@ -77,6 +84,23 @@ LARP_PLAY_FLAGS = frozenset(
 )
 
 
+# XEL (#89) runs the title in a child host process, also named xel.exe, of the one the
+# runner starts: it reads its settings from the environment (XEL_DATA_ROOT, XEL_STOP_FILE,
+# XEL_DXIL_CACHE), takes `run <game>` without --execute, and ends the game itself, after
+# draining GPU work and writing its report, once the stop file has content.
+XEL_STOP_GRACE_SECONDS = 60
+# XEL may prepare shaders for a long time before the title's code runs: 3 h by default.
+XEL_PREPARE_SECONDS = 3 * 3600
+# What --xel-profile copies from a title folder: prepared pipelines, never saves.
+XEL_PROFILE_FOLDERS = ("pipeline-libraries", "cache")
+
+
+def is_xel_port(executable):
+    """True for `xel.exe` and versioned variants (`xel-*`, `xel_*`)."""
+    stem = executable.stem.lower()
+    return stem == "xel" or stem.startswith(("xel-", "xel_"))
+
+
 def is_larp_port(executable):
     """True for `MiniXS.exe` / `larp.exe` and versioned variants."""
     stem = executable.stem.lower()
@@ -87,10 +111,13 @@ def build_port_command(executable, game_exe, target_args, title_args):
     """Return `(subcommand, argv)` to start the port.
 
     MiniXS takes `play <game>` when `--arg=play` comes first or a play-only flag
-    such as `--res` is given; every other port takes `run <game> --execute`.
+    such as `--res` is given; XEL takes `run <game>`; every other port takes
+    `run <game> --execute`.
     """
     args = list(target_args)
-    if is_larp_port(executable) and (
+    if is_xel_port(executable):
+        subcommand, command = "run", [executable, "run", game_exe, *args]
+    elif is_larp_port(executable) and (
         (args and args[0] == "play") or any(a.split("=", 1)[0] in LARP_PLAY_FLAGS for a in args)
     ):
         if args and args[0] == "play":
@@ -201,6 +228,56 @@ def terminate(process):
     if process and process.poll() is None:
         process.terminate()
         process.wait(timeout=10)
+
+
+def stop_xel(game, stop_file, known):
+    """Ask XEL to end the game (stop file), give it XEL_STOP_GRACE_SECONDS, then end what is
+    left of its processes, the host included: ending the launcher alone leaves the host.
+    Returns the PIDs that had to be ended."""
+    pids = set(known)
+    if game.poll() is None:
+        pids.update(process_tree(game.pid))
+    if game.poll() is None or any(process_alive(pid) for pid in pids):
+        stop_file.write_text("stop\n", encoding="utf-8")
+        deadline = time.monotonic() + XEL_STOP_GRACE_SECONDS
+        while time.monotonic() < deadline and (
+            game.poll() is None or any(process_alive(pid) for pid in pids)
+        ):
+            time.sleep(0.2)
+    ended = sorted(pid for pid in pids - {game.pid} if process_alive(pid) and kill_process(pid))
+    terminate(game)
+    return ended
+
+
+class SinglePort:
+    """A port that runs the title in the process the runner started."""
+
+    def __init__(self, game):
+        self.game = game
+        self.known = {game.pid}
+
+    def pids(self):
+        return [self.game.pid]
+
+    def host(self):
+        return self.game.pid
+
+
+class XelPort:
+    """XEL: the launcher, the host process the title runs in, and its shader workers."""
+
+    def __init__(self, game):
+        self.game = game
+        self.host_pid = None
+        self.known = {game.pid}
+
+    def pids(self):
+        if self.game.poll() is None:
+            self.known.update(process_tree(self.game.pid))
+        return sorted(self.known)
+
+    def host(self):
+        return self.host_pid or self.game.pid
 
 
 def isolate_children():
@@ -414,9 +491,15 @@ def run_documents(series):
     return sorted(series.glob("pass_*/run_*.json")) or sorted(series.glob("run_*.json"))
 
 
-def wait_for_session(game, run, args, passes, monitor, report):
+def wait_for_session(game, run, args, passes, monitor, report, port=None):
     """Follow the game until the VIrage DLL ends it after the last pass; returns the
-    background load samples taken meanwhile."""
+    background load samples taken meanwhile.
+
+    `port` gives the port's processes (XEL: a launcher, a host and shader workers); by
+    default, the process the runner started.
+    """
+    port = port or SinglePort(game)
+    excluded = {game.pid}
     series = run / SESSION_DIR
     samples = []
     saves = SaveWatch(run / "victory.log")
@@ -477,6 +560,12 @@ def wait_for_session(game, run, args, passes, monitor, report):
                 "Victory could not write a game save; the game's save-failed screen "
                 f"blocks the run ({failure[:160]}). See docs/troubleshooting.md",
             )
+        pids = port.pids()
+        if set(pids) != excluded:
+            # XEL starts its host and shader workers after the launcher: none of them is
+            # background load.
+            monitor.exclude(*pids)
+            excluded = set(pids)
         samples.append(monitor.sample("session" if seen else "startup", args))
 
 
@@ -544,7 +633,7 @@ def read_documents(run, report, samples):
     report["summary"] = summary
 
 
-def inject_when_needed(game, run, dll, game_exe):
+def inject_when_needed(game, run, dll, game_exe, port=None, wait=HOOK_TIMEOUT_SECONDS):
     """Loads virage.dll into the port unless the port loads it itself; returns how it got in.
 
     A port that loads it from its DLL list calls it once the title is mapped and before the
@@ -556,19 +645,23 @@ def inject_when_needed(game, run, dll, game_exe):
     with game_exe.open("rb") as file:
         identity = pe_identity(file.read(0x1000))
     marker = run / "virage-loaded.txt"
-    deadline = time.monotonic() + HOOK_TIMEOUT_SECONDS
+    deadline = time.monotonic() + wait
     while time.monotonic() < deadline and game.poll() is None:
         if marker.exists():
             return "port"
-        if title_code_running(game.pid, identity):
-            if marker.exists():
-                return "port"
-            try:
-                inject(game.pid, str(dll))
-            except OSError as error:
-                raise RunFailure("hook_not_loaded", str(error)) from error
-            return "injected"
-        time.sleep(0.02)
+        # XEL: the title runs in a child host process; any other port: in `game` itself.
+        for pid in port.pids() if isinstance(port, XelPort) else [game.pid]:
+            if title_code_running(pid, identity):
+                if marker.exists():
+                    return "port"
+                try:
+                    inject(pid, str(dll))
+                except OSError as error:
+                    raise RunFailure("hook_not_loaded", str(error)) from error
+                if isinstance(port, XelPort):
+                    port.host_pid = pid
+                return "injected"
+        time.sleep(0.02 if not isinstance(port, XelPort) else 0.5)
     # The game may also end before this loop looks again: the port loaded the DLL then too.
     return "port" if marker.exists() else "none"
 
@@ -687,6 +780,14 @@ def record(args, passes):
     if title_settings and not title_settings_files(title_settings):
         raise ValueError(f"--title-settings: no game or profile settings in {title_settings}")
     larp_port = is_larp_port(executable)
+    xel_port = is_xel_port(executable)
+    xel_profile = args.xel_profile.resolve(strict=True) if args.xel_profile else None
+    if xel_profile and not xel_port:
+        raise ValueError("--xel-profile: only for XEL (xel.exe)")
+    if xel_profile and not any((xel_profile / name).is_dir() for name in XEL_PROFILE_FOLDERS):
+        raise ValueError(
+            f"--xel-profile: no {' or '.join(XEL_PROFILE_FOLDERS)} folder in {xel_profile}"
+        )
     load_dlls_env = args.load_dlls_env or list(
         LARP_LOAD_DLLS_ENV if larp_port else DEFAULT_LOAD_DLLS_ENV
     )
@@ -751,8 +852,9 @@ def record(args, passes):
         load_dlls_env=load_dlls_env, env_prefix=env_prefixes, subcommand=subcommand
     )
     save_report(report_path, report)
-    game = monitor = log_dir = None
+    game = monitor = log_dir = port = None
     added = []
+    xel_stop = run / "xel-stop"
     samples = []
     try:
         environment = {
@@ -782,6 +884,23 @@ def record(args, passes):
                 json.dumps(copied).encode("utf-8")
             ).hexdigest()
         environment["VICTORY_DATA_DIR"] = str(data)
+        if xel_port:
+            # XEL keeps one folder per title under its data root, and ends the game itself
+            # once the stop file has content.
+            environment.update(XEL_DATA_ROOT=str(data), XEL_STOP_FILE=str(xel_stop))
+            if args.cache:
+                environment["XEL_DXIL_CACHE"] = str(args.cache.resolve())
+            report["launch"]["port"] = "xel"
+        if xel_profile:
+            copied = []
+            for name in XEL_PROFILE_FOLDERS:
+                if (xel_profile / name).is_dir():
+                    target = data / xel_profile.name / name
+                    shutil.copytree(xel_profile / name, target, dirs_exist_ok=True)
+                    copied.append((name, tree_digest(target)))
+            report["xel_profile_sha256"] = hashlib.sha256(
+                json.dumps(copied).encode("utf-8")
+            ).hexdigest()
         report["boot_dll_sha256"] = digest(boot_dll)
         run_dll = run / "virage.dll"
         shutil.copy2(boot_dll, run_dll)
@@ -879,9 +998,19 @@ def record(args, passes):
             )
             # From here on the game's own load is not background load.
             monitor.exclude(game.pid)
+            port = XelPort(game) if xel_port else SinglePort(game)
             if inject_dll:
-                report["launch"]["inject"] = inject_when_needed(game, run, run_dll, game_exe)
-            samples = wait_for_session(game, run, args, passes, monitor, report)
+                report["launch"]["inject"] = inject_when_needed(
+                    game,
+                    run,
+                    run_dll,
+                    game_exe,
+                    port,
+                    HOOK_TIMEOUT_SECONDS + (XEL_PREPARE_SECONDS if xel_port else 0),
+                )
+                if xel_port and port.host_pid:
+                    report["launch"]["host_pid"] = port.host_pid
+            samples = wait_for_session(game, run, args, passes, monitor, report, port)
             report["status"] = "complete"
     except KeyboardInterrupt:
         report.update(
@@ -892,6 +1021,12 @@ def record(args, passes):
         report.update(status="failed", reason=str(error), failure=failure)
     finally:
         # First the game: until it is gone, Windows keeps the DLL and its log locked.
+        if xel_port and game:
+            try:
+                if ended := stop_xel(game, xel_stop, port.known if port else ()):
+                    report["launch"]["xel_ended_pids"] = ended
+            except (OSError, subprocess.SubprocessError) as error:
+                report.setdefault("cleanup_errors", []).append(f"Cannot stop XEL: {error}")
         for process in (game, monitor.process if monitor else None):
             try:
                 terminate(process)
@@ -1052,6 +1187,12 @@ def main():
         metavar="PREFIX",
         help="Prefix the port reads its data, cache and key settings under (repeat; default "
         "VICTORY_ and KELVAROQ_)",
+    )
+    parser.add_argument(
+        "--xel-profile",
+        type=Path,
+        help="XEL: a title folder whose prepared pipelines (pipeline-libraries, cache) are "
+        "copied into each run, so every run starts from the same state; never its saves",
     )
     parser.add_argument(
         "--mods-dir",
