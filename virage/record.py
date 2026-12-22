@@ -289,7 +289,7 @@ def isolate_children():
 
 
 class LoadMonitor:
-    """Background CPU/GPU load from `BenchFlightRunner check-idle --stream`: native
+    """Background CPU/GPU load from `VIrage-App check-idle --stream`: native
     Win32/PDH counters that read numbers only, never a process name.
 
     The stream leaves out the PIDs it starts with, so it runs in two phases: the
@@ -298,6 +298,7 @@ class LoadMonitor:
     # Windows can take long to start its counters the first time after a boot.
     FIRST_SAMPLE_SECONDS = 60
     SAMPLE_SECONDS = 12
+    STARTUP_SAMPLE_SECONDS = 300
     INTERVAL_MS = 1000
     started = False
 
@@ -336,12 +337,18 @@ class LoadMonitor:
                 rows.put((time.perf_counter_ns(), row))
         rows.put(None)
 
-    def sample(self, phase, args):
+    def sample(self, phase, args, wait=None):
+        if phase == "startup":
+            timeout = self.STARTUP_SAMPLE_SECONDS
+        elif self.started:
+            timeout = self.SAMPLE_SECONDS
+        else:
+            timeout = self.FIRST_SAMPLE_SECONDS
         try:
-            received = self.rows.get(
-                timeout=self.SAMPLE_SECONDS if self.started else self.FIRST_SAMPLE_SECONDS
-            )
+            received = self.rows.get(timeout=timeout if wait is None else wait)
         except queue.Empty as error:
+            if wait is not None:
+                return None
             raise RunFailure("tooling", "Windows load counters stopped responding") from error
         if received is None:
             raise RunFailure("tooling", "Windows load counters unavailable; see load.stderr.log")
@@ -498,14 +505,15 @@ def wait_for_session(game, run, args, passes, monitor, report, port=None):
     `port` gives the port's processes (XEL: a launcher, a host and shader workers); by
     default, the process the runner started.
     """
-    port = port or SinglePort(game)
-    excluded = {game.pid}
+    # Only a port with more processes than the one started (XEL) has more to leave out.
+    excluded = set(port.pids()) if port else set()
     series = run / SESSION_DIR
     samples = []
     saves = SaveWatch(run / "victory.log")
     hook_deadline = time.monotonic() + HOOK_TIMEOUT_SECONDS
     # The first pass may wait for the game to load; each next one, for the previous.
     deadline = time.monotonic() + args.startup_timeout
+    last_sample = time.monotonic()
     seen = 0
     while True:
         if hook_deadline and (run / "virage-loaded.txt").is_file():
@@ -524,6 +532,8 @@ def wait_for_session(game, run, args, passes, monitor, report, port=None):
             print(f"Pass {index}/{len(passes)} recorded", flush=True)
             report["status"] = "recording"
         if len(documents) > seen:
+            if seen == 0:
+                last_sample = time.monotonic()
             seen = len(documents)
             deadline = time.monotonic()
         budget = PASS_TRANSITION_SECONDS
@@ -560,13 +570,21 @@ def wait_for_session(game, run, args, passes, monitor, report, port=None):
                 "Victory could not write a game save; the game's save-failed screen "
                 f"blocks the run ({failure[:160]}). See docs/troubleshooting.md",
             )
-        pids = port.pids()
-        if set(pids) != excluded:
+        pids = port.pids() if port else []
+        if pids and set(pids) != excluded:
             # XEL starts its host and shader workers after the launcher: none of them is
             # background load.
             monitor.exclude(*pids)
             excluded = set(pids)
-        samples.append(monitor.sample("session" if seen else "startup", args))
+        phase = "session" if seen else "startup"
+        timeout = monitor.SAMPLE_SECONDS if seen else monitor.STARTUP_SAMPLE_SECONDS
+        remaining = timeout - (time.monotonic() - last_sample)
+        if remaining <= 0:
+            raise RunFailure("tooling", "Windows load counters stopped responding")
+        sample = monitor.sample(phase, args, wait=min(1, remaining))
+        if sample is not None:
+            samples.append(sample)
+            last_sample = time.monotonic()
 
 
 def document_pass(document):
@@ -770,7 +788,10 @@ def record(args, passes):
     # The game is always started with no save, straight into the world, by the VIrage DLL,
     # which then flies the track and writes a run document per pass.
     boot_dll = check_file(args.tools.resolve() / "virage.dll")
-    runner = check_file(args.tools.resolve() / "BenchFlightRunner.exe")
+    runner = args.tools.resolve() / "VIrage-App.exe"
+    if not runner.is_file():
+        runner = args.tools.resolve() / "BenchFlightRunner.exe"
+    runner = check_file(runner)
     build = {
         "executable_sha256": executable_digest,
         "victory_sha256": executable_digest,

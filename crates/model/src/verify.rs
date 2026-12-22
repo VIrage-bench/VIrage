@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Offline verification of BenchFlight results (`BenchFlightRunner verify`).
+//! Offline verification of BenchFlight results (`VIrage-App verify`).
 //!
 //! What it proves: the JSON metrics (statistics, both low definitions,
 //! stutter, hitches, top spikes, cold-cache flag, route time, flown
@@ -1026,7 +1026,7 @@ fn check_upscalers(v: &mut Verification, doc: &Value) {
         return;
     };
     match report::UpscalerRecord::from_json(up) {
-        Some(rec) => v.info("upscalers", format!("{} ({})", rec.short(), rec.method)),
+        Some(rec) => v.info("upscalers", format!("runtimes loaded, not proof of use: {} ({})", rec.short(), rec.method)),
         None => v.add("upscalers", false, "upscalers member malformed"),
     }
 }

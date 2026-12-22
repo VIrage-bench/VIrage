@@ -21,6 +21,8 @@ class FakeMonitor:
     process = None
     overloaded = False
     interrupt = False
+    SAMPLE_SECONDS = 12
+    STARTUP_SAMPLE_SECONDS = 300
 
     def __init__(self, log_file, errors, runner):
         pass
@@ -31,11 +33,79 @@ class FakeMonitor:
     def exclude(self, *pids):
         self.excluded = pids
 
-    def sample(self, phase, args):
+    def sample(self, phase, args, wait=None):
         if self.interrupt:
             raise KeyboardInterrupt
         time.sleep(0.02)
         return {"qpc_ns": time.perf_counter_ns(), "overloaded": self.overloaded}
+
+
+def test_stalled_counters_do_not_hide_game_exit(tmp_path):
+    class Game:
+        returncode = 21
+        polls = 0
+
+        def poll(self):
+            self.polls += 1
+            return self.returncode if self.polls > 2 else None
+
+    class StalledMonitor:
+        SAMPLE_SECONDS = 12
+        STARTUP_SAMPLE_SECONDS = 300
+
+        def sample(self, phase, args, wait=None):
+            assert phase == "startup"
+            assert 0 < wait <= 1
+            return None
+
+    game = Game()
+    args = SimpleNamespace(startup_timeout=600)
+    with pytest.raises(record.RunFailure) as failure:
+        record.wait_for_session(
+            game, tmp_path, args, [SimpleNamespace(seconds=10)], StalledMonitor(), {}
+        )
+    assert failure.value.failure["code"] == record.GAME_EXIT_FAILURES[21]
+    assert game.polls > 2
+
+
+def test_first_pass_gets_full_counter_grace_after_slow_startup(tmp_path, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(record.time, "monotonic", lambda: clock[0])
+    documents = iter([[], [tmp_path / "run_01.json"], [tmp_path / "run_01.json"]])
+    monkeypatch.setattr(record, "run_documents", lambda _series: next(documents))
+    (tmp_path / "virage-loaded.txt").touch()
+
+    class Game:
+        returncode = 0
+        polls = 0
+
+        def poll(self):
+            self.polls += 1
+            return 0 if self.polls >= 3 else None
+
+    class Monitor:
+        SAMPLE_SECONDS = 12
+        STARTUP_SAMPLE_SECONDS = 300
+
+        def sample(self, phase, args, wait=None):
+            if phase == "startup":
+                clock[0] += 20
+            else:
+                assert phase == "session"
+                assert wait == 1
+            return None
+
+    assert (
+        record.wait_for_session(
+            Game(),
+            tmp_path,
+            SimpleNamespace(startup_timeout=600),
+            [SimpleNamespace(seconds=46)],
+            Monitor(),
+            {},
+        )
+        == []
+    )
 
 
 @pytest.fixture
@@ -49,7 +119,7 @@ def launch(tmp_path, monkeypatch, write_track):
             "port/victory.exe",
             "game/game.exe",
             "tools/virage.dll",
-            "tools/BenchFlightRunner.exe",
+            "tools/VIrage-App.exe",
             "title/7952987A/settings.ini",
             "title/7952987A/saves/slot/save.dat",
             "title/7952987A/saves/u/p/SettingsProfileSettings~1",
@@ -114,6 +184,13 @@ def test_complete_run(launch):
         f"{record.SESSION_DIR}/pass_01_one/run_01.json",
         f"{record.SESSION_DIR}/pass_02_two/run_01.json",
     ]
+
+
+def test_legacy_runner_name_is_accepted(launch, tmp_path):
+    tools = tmp_path / "tools"
+    (tools / "VIrage-App.exe").rename(tools / "BenchFlightRunner.exe")
+    code, report = launch("complete")
+    assert (code, report["status"]) == (0, "complete"), report.get("reason")
 
 
 def test_title_settings_without_the_save(launch, tmp_path):

@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use benchflight_model::config::{OverlayMode, local_absolute_dir};
-use benchflight_model::report::utc_iso8601;
-use benchflight_model::route::{FlightRoute, SHIPPED_ROUTES};
-use benchflight_model::settings::{self, Preset};
-use benchflight_sys::background::HostSampler;
+use virage_model::config::{OverlayMode, local_absolute_dir};
+use virage_model::report::utc_iso8601;
+use virage_model::route::{FlightRoute, SHIPPED_ROUTES};
+use virage_model::settings::{self, Preset};
+use virage_sys::background::HostSampler;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke,
     Ui, Vec2,
@@ -165,7 +165,7 @@ impl QueueJob {
 
 /// Live host background-load sampler running in a dedicated 1 Hz thread.
 /// Automatically pauses PDH queries while a benchmark series is running so
-/// `BenchFlightRunner.exe` never adds background sampler noise to measured runs.
+/// `VIrage-App.exe` never adds background sampler noise to measured runs.
 struct LiveIdleMonitor {
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
@@ -2862,7 +2862,7 @@ impl CompanionApp {
                                         "1% Low",
                                         "P99 ms",
                                         "Settings Seal",
-                                        "Upscalers",
+                                        "Upscaler DLLs",
                                         "Story Intro",
                                         "Verify",
                                     ] {
@@ -4330,7 +4330,7 @@ fn build_csv_matrix(results: &[SeriesRow]) -> Option<CachedCsvMatrix> {
             rows.iter().map(|r| r.seal.clone()).collect(),
         ),
         make_text_row(
-            "Upscalers",
+            "Upscaler DLLs",
             rows.iter().map(|r| r.upscalers.clone()).collect(),
         ),
         make_text_row(

@@ -122,7 +122,7 @@ def test_no_documents_give_no_summary(tmp_path):
 
 @pytest.mark.parametrize(("gpu", "overloaded"), [(15, False), (25, True), (None, False)])
 def test_background_load_keeps_virage_semantics(gpu, overloaded):
-    # One `BenchFlightRunner check-idle --stream` line; the game is already left out.
+    # One `VIrage-App check-idle --stream` line; the game is already left out.
     line = {
         "schema": "benchflight.idle.sample",
         "background_cpu_pct": 5.0,
@@ -136,7 +136,7 @@ def test_background_load_keeps_virage_semantics(gpu, overloaded):
     monitor.rows.put((123, json.dumps(line)))
     monitor.log_file = io.StringIO()
     limits = Namespace(max_background_cpu=15, max_background_gpu=20)
-    entry = monitor.sample("capture", limits)
+    entry = monitor.sample("session", limits)
     assert entry["overloaded"] is overloaded
     assert entry["qpc_ns"] == 123
     assert entry["background_cpu_percent"] == pytest.approx(5)
@@ -160,9 +160,9 @@ def test_the_game_is_excluded_by_restarting_the_stream(monkeypatch):
             return 0
 
     monkeypatch.setattr(record.subprocess, "Popen", Process)
-    monitor = record.LoadMonitor(io.StringIO(), None, "BenchFlightRunner.exe")
+    monitor = record.LoadMonitor(io.StringIO(), None, "VIrage-App.exe")
     monitor.exclude(4242)
-    assert started[0][:5] == ["BenchFlightRunner.exe", "check-idle", "--stream", "--timeout", "0"]
+    assert started[0][:5] == ["VIrage-App.exe", "check-idle", "--stream", "--timeout", "0"]
     assert "--exclude-pid" not in started[0]
     assert started[1][-2:] == ["--exclude-pid", "4242"]
 
@@ -182,8 +182,24 @@ def test_slow_counters_are_awaited_once(monkeypatch):
     limits = Namespace(max_background_cpu=15, max_background_gpu=20, idle_timeout=30)
     monitor.wait_for_idle(limits)
     with pytest.raises(record.RunFailure, match="stopped responding"):
-        monitor.sample("capture", limits)
+        monitor.sample("session", limits)
     assert waits == [60, 12, 12]
+
+
+def test_counters_get_longer_while_the_game_starts():
+    waits = []
+
+    class Rows:
+        def get(self, timeout):
+            waits.append(timeout)
+            return (1, '{"background_cpu_pct": 0, "background_gpu_pct": 0}')
+
+    monitor = object.__new__(record.LoadMonitor)
+    monitor.rows, monitor.log_file = Rows(), io.StringIO()
+    limits = Namespace(max_background_cpu=15, max_background_gpu=20)
+    monitor.sample("startup", limits)
+    monitor.sample("session", limits)
+    assert waits == [300, 12]
 
 
 def test_exit_codes_match_the_documentation():
