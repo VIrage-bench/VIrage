@@ -43,6 +43,9 @@ use crate::results::{
 };
 use crate::{CheckIdleArgs, IdleReading, evaluate_idle};
 
+/// Shown beside the number of measured runs.
+const RUNS_HINT: &str = "Comparing? Run at least 4 tests per side. The more, the better.";
+
 const URL_FLUXER: &str = "https://fluxer.fixafail.dev/";
 const URL_VIRAGE_REPO: &str = "https://github.com/VIrage-bench/VIrage";
 const URL_VIRAGE_ISSUES: &str = "https://github.com/VIrage-bench/VIrage/issues";
@@ -1602,6 +1605,7 @@ impl CompanionApp {
                             "Flies the route once before timing starts so shaders and streaming caches warm up. Prewarm is stored separately and never enters your measured FPS averages.",
                         );
                     });
+                    ui.label(RichText::new(RUNS_HINT).font(font_regular(11.5)).color(p.text_dim));
                 });
             });
 
@@ -2654,6 +2658,7 @@ impl CompanionApp {
                                     "Why Prewarm First?",
                                     "Runs the route once before timing starts so shaders and world assets warm up. Prewarm is recorded separately and never affects your measured FPS averages or 1% lows.",
                                 );
+                                ui.label(RichText::new(RUNS_HINT).font(font_regular(11.5)).color(p.text_dim));
                             });
                             ui.end_row();
 
