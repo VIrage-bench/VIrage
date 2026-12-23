@@ -54,7 +54,7 @@ pub const MIN_RUNS_FOR_VERDICT: u64 = 3;
 /// The runs a side to recommend at least; the more, the better.
 pub const RECOMMENDED_RUNS: u64 = 4;
 /// With fewer runs than this on both sides together, a change of twice the
-/// noise is found in less than 80 % of cases (simulated; 63 % at 4 and 4).
+/// noise is found in less than 80 % of cases (simulated; 60 % at 4 and 4).
 pub const SMALL_CHANGES_FROM_TOTAL: u64 = 12;
 /// A smaller difference never counts, however little the runs vary.
 pub const MIN_CHANGE_PCT: f64 = 0.25;
