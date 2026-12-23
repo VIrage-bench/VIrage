@@ -698,7 +698,8 @@ mod tests {
         assert_eq!(d["groups"][0]["summary"]["runs_valid"], json!(2));
         assert_eq!(d["groups"][0]["summary"]["prewarm"]["file"], json!("prewarm.json"));
         let fps = &d["groups"][1]["compare"]["metrics"]["avg_fps"];
-        assert_eq!((fps["b_better"].as_bool(), fps["beyond_noise"].as_bool()), (Some(true), Some(true)));
+        // Two runs a side: the numbers, but no verdict.
+        assert_eq!((fps["b_better"].as_bool(), &fps["beyond_noise"]), (Some(true), &Value::Null));
         let runs = d["runs"].as_array().unwrap();
         assert_eq!(runs.len(), 5);
         assert_eq!((runs[0]["prewarm"].as_bool(), runs[0]["cold"].as_bool()), (Some(true), Some(true)));
@@ -876,7 +877,13 @@ mod tests {
         assert_eq!((vs(3)["verdict"].as_str(), vs(3)["class"].as_str()), (Some(UNKNOWN), Some("muted")));
         assert_eq!(vs(3)["rows"], json!([]));
         assert_eq!(vs(3)["notes"], json!(["D vs A: game settings unknown, not compared: D/run_02.json: unavailable: not read"]));
-        assert_eq!(g(3)["compare"]["notes"], json!(["A and D used different route files: results are not comparable"]));
+        assert_eq!(
+            g(3)["compare"]["notes"],
+            json!([
+                "no verdict: A has 2 and D has 2 valid run(s); the noise between runs needs at least 3 per side",
+                "A and D used different route files: results are not comparable"
+            ])
+        );
 
         // E: one side alone is never a match.
         assert_eq!(vs(4)["verdict"], json!(UNKNOWN));
@@ -1158,7 +1165,7 @@ mod tests {
         assert!(fd["definitions"]["native_engine_fps"].is_string());
         assert_eq!(fd["runs"][0]["passes"], json!([]));
         // Comparison graphic must forward `grp.compare` to `verdictText`.
-        assert!(TEMPLATE.contains("verdictText(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare)"));
+        assert!(TEMPLATE.contains("verdictText(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare, m[0])"));
     }
 
     #[test]

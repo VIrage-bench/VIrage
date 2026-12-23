@@ -187,6 +187,7 @@ h2 { font-size: 15.5px; margin: 0 0 4px; font-weight: 650; letter-spacing: -0.01
   border-radius: 0 0 2px 2px; background: var(--kpi-accent, var(--accent));
 }
 .kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.kpi-top .chip { white-space: normal; text-align: right; }
 .kpi-label {
   font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
   color: var(--text-dim); display: inline-flex; align-items: center; gap: 5px;
@@ -322,9 +323,10 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
   <div id="kpi-strip" class="kpi-grid"></div>
   <section class="card">
     <div class="card-head">
-      <h2>Comparison <span class="help-tip" tabindex="0" title="Mean over valid measured runs of each side (prewarm excluded). A difference counts only when it exceeds run-to-run spread on both sides.">?</span></h2>
+      <h2>Comparison <span class="help-tip" tabindex="0" title="Mean over valid measured runs of each side (prewarm excluded). Verdicts use Welch's t-test at 95%: a difference counts only when it is larger than the runs' own noise. The range in brackets is where the real change likely is. Each verdict can call a change that is not there about 5 times in 100.">?</span></h2>
     </div>
     <p class="hint">Game settings are read from memory at the start and end of every measurement: FAIR MATCH holds only when every valid run of both sides used identical graphics settings.</p>
+    <p class="hint">With this many numbers, one can look different by chance. Average FPS is the main one.</p>
     <div class="scroll" id="compare"></div>
     <ul class="warnings" id="warnings"></ul>
     <div class="scroll" id="settings-diff"></div>
@@ -1011,7 +1013,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
       }
       let badge = null;
       if (cmp && cmp.metrics && cmp.metrics[key]) {
-        const v = verdictText(cmp.metrics[key], cmp);
+        const v = verdictText(cmp.metrics[key], cmp, key);
         badge = el('span', { class: 'chip ' + (v.cls || ''), title: v.title, text: v.text });
       }
       const card = el('div', { class: 'kpi' },
@@ -1060,20 +1062,35 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     ['process_ram_peak_mb', 'Process RAM peak (MiB)', 0, false],
     ['commit_peak_mb', 'Commit peak (MiB)', 0, false]
   ];
-  function verdictText(c, cmp) {
+  function verdictText(c, cmp, key) {
     if (!c) return { text: 'n/a', cls: 'muted' };
-    if (c.beyond_noise === null) {
-      if (cmp && cmp.comparable === false) {
-        return { text: 'no verdict (not comparable)', cls: 'bad', title: 'sides are not comparable: ' + (cmp.comparability_issues || []).join(', ') };
-      }
-      return { text: 'no verdict (too few runs)', cls: 'muted', title: 'fewer than 2 valid runs on a side: no noise measured' };
+    if (cmp && cmp.comparable === false) {
+      return { text: 'no verdict (not comparable)', cls: 'bad', title: 'sides are not comparable: ' + (cmp.comparability_issues || []).join(', ') };
     }
-    if (!c.beyond_noise) return { text: '≈ within noise', cls: 'muted' };
-    const pct = c.delta_pct === null ? '' : (c.delta_pct > 0 ? '+' : '') + c.delta_pct.toFixed(1) + ' % ';
-    return c.b_better ? { text: '▲ ' + pct + 'better', cls: 'good' } : { text: '▼ ' + pct + 'worse', cls: 'bad' };
+    const signed = function (v) {
+      const t = v.toFixed(Math.abs(v) < 1 ? 2 : 1);
+      return Number(t) === 0 ? '0' : (v > 0 ? '+' : '') + t;
+    };
+    // A change from zero has no percentage.
+    const diff = c.delta_pct === null ? signed(c.delta) : signed(c.delta_pct) + ' %';
+    if (c.beyond_noise === null) {
+      const few = 'no verdict (too few runs)';
+      return { text: diff + ', ' + few, short: few, cls: 'muted', title: 'fewer than 3 valid runs on a side: too little is known about their noise' };
+    }
+    const range = c.range_pct ? signed(c.range_pct[0]) + ' to ' + signed(c.range_pct[1]) + ' %' : '';
+    const title = range ? 'the real change is likely ' + range : '';
+    // In the cell itself for the headline metrics only, to keep the table readable.
+    const shown = range && ['avg_fps', 'low_1pct_avg_fps', 'p99_ms'].indexOf(key) >= 0 ? ' (' + range + ')' : '';
+    if (!c.beyond_noise) {
+      return c.range_pct && c.range_pct[0] * c.range_pct[1] > 0
+        ? { text: '≈ too small to count' + shown, short: '≈ too small to count', cls: 'muted', title: title + ': below the 0.25 % that counts' }
+        : { text: '≈ within noise' + shown, short: '≈ within noise', cls: 'muted', title: 'no change found; ' + (title ? title + '; ' : '') + 'more runs show smaller changes' };
+    }
+    const call = c.b_better ? '▲ ' + diff + ' better' : '▼ ' + diff + ' worse';
+    return { text: call + shown, short: call, cls: c.b_better ? 'good' : 'bad', title: title };
   }
-  function verdictCell(c, cmp) {
-    const v = verdictText(c, cmp);
+  function verdictCell(c, cmp, key) {
+    const v = verdictText(c, cmp, key);
     return el('td', { class: v.cls, title: v.title, text: v.text });
   }
   function settingsCell(s) {
@@ -1119,7 +1136,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
         const cell = el('td', { text: s ? fmt(s.mean, m[2]) : 'n/a' });
         if (s && s.n > 1) cell.append(el('span', { class: 'muted', text: ' ±' + fmt(s.spread_pct, 1) + '%' }));
         row.append(cell);
-        if (g > 0) row.append(verdictCell(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare));
+        if (g > 0) row.append(verdictCell(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare, m[0]));
       });
       if (any) body.append(row);
     }
@@ -1676,7 +1693,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
           const s = grp.summary.metrics[m[0]];
           return { text: s ? fmt(s.mean, m[2]) + (s.n > 1 ? ' ±' + fmt(s.spread_pct, 1) + '%' : '') : 'n/a', cls: null };
         },
-        vs: function (grp) { return verdictText(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare); }
+        vs: function (grp) { return verdictText(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare, m[0]); }
       });
     }
     rows.push({ header: 'System' });
@@ -1700,7 +1717,10 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
         p.text(cx, base, fit(c.text, cw - 12, size, weight), { size: size, weight: weight, fill: c.cls ? inkOf(c.cls) : ink });
         if (vs && g > 0) {
           const v = row.vs(grp, g);
-          if (v) p.text(cx, base + 16, fit((n > 2 ? LETTERS[g] + ' vs A: ' : 'vs A: ') + v.text, cw - 12, 11), { size: 11, fill: inkOf(v.cls) });
+          const lead = n > 2 ? LETTERS[g] + ' vs A: ' : 'vs A: ';
+          // Narrow columns: the verdict without its range, rather than cut off.
+          const short = v && v.short && measure(lead + v.text, 11) > cw - 12;
+          if (v) p.text(cx, base + 16, fit(lead + (short ? v.short : v.text), cw - 12, 11), { size: 11, fill: inkOf(v.cls) });
         }
       });
       y += vs ? 40 : 26;

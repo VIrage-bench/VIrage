@@ -613,7 +613,7 @@ place that shows it.
 |---|---|---|---|
 | 32 | B01 | a missing CSV is a failure; a valid run needs frames | `regression_tests::b01_a_run_without_its_csv_fails_and_a_valid_run_needs_frames` |
 | 33 | B02 | every member is recomputed from the run documents (`summary_recomputed`); `runs_planned` must equal every run's `run.of` | `regression_tests::b02_every_member_of_the_series_summary_is_recomputed` |
-| 34 | B03 | no verdict below two valid runs per side | `regression_tests::b03_single_run_sides_give_no_verdict` |
+| 34 | B03 | no verdict below three valid runs per side (two before v1.1.0) | `regression_tests::b03_single_run_sides_give_no_verdict` |
 | 35 | B04 | both ends are compared; an unread end makes the settings unknown | `regression_tests::b04_a_settings_change_during_the_measurement_is_a_mismatch`, `regression_tests::b04_the_report_page_calls_a_mid_run_settings_change_no_fair_match` |
 | 36 | B05 | telemetry after the last measured frame is left out by the writer and the verifier alike | `regression_tests::b05_a_genuine_engine_stall_run_verifies` |
 | 37 | B06 | schema corrected; a test validator checks five kinds of real documents against the schema and catches edits | `regression_tests::b06_schema_background_columns_are_what_the_writer_emits`, `regression_tests::b06_the_schema_validates_every_kind_of_document` |

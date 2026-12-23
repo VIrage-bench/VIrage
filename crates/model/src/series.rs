@@ -7,13 +7,18 @@
 //! - `cv_pct`: sample standard deviation / mean * 100,
 //! - `spread_pct`: (max - min) / mean * 100.
 //!
-//! An A/B difference is flagged `beyond_noise` only when it is larger than
-//! the bigger `spread_pct` of the two series. When A's mean is zero (e.g. no
-//! hitches at all), the relative delta is undefined (`null`) and the
-//! difference counts as beyond noise only if the min..max ranges of A and B
-//! do not overlap. A side with fewer than [`MIN_RUNS_FOR_VERDICT`] valid
-//! runs has no measured noise (one run spreads 0 %): then `beyond_noise` is
-//! `null` and the comparison gives the numbers without a verdict.
+//! An A/B difference is judged with Welch's t-test at 95 % ([`crate::welch`]),
+//! from the noise both series measured themselves: `range_pct` is where the
+//! real change likely is, and the difference is `beyond_noise` when it is
+//! larger than `noise_pct`, half of that range but at least
+//! [`MIN_CHANGE_PCT`] (runs under a frame cap hardly vary: any difference
+//! would count). A side with fewer than [`MIN_RUNS_FOR_VERDICT`] valid runs
+//! says too little about its noise: then the comparison gives the numbers
+//! without a range or a verdict (`null`). When one side's mean is zero (e.g. no
+//! hitches at all), the difference counts only if the min..max ranges of A and
+//! B do not overlap; from zero, `delta_pct` is undefined (`null`). Such a
+//! change, hitch counts and the worst frame have no range: few and uneven
+//! values, which the test's range does not fit.
 //!
 //! `warnings` are generated from the run documents (mixed routes, hosts,
 //! labels or builds, runs that were the first flight of their game process,
@@ -34,7 +39,11 @@ pub const SERIES_SCHEMA: &str = "virage.series";
 /// Legacy v0.1 series summary schema accepted across 1.x (#49).
 pub const LEGACY_SERIES_SCHEMA: &str = "benchflight.series";
 /// Valid runs each side needs for an A/B verdict.
-pub const MIN_RUNS_FOR_VERDICT: u64 = 2;
+pub const MIN_RUNS_FOR_VERDICT: u64 = 3;
+/// Below this many runs a side, a comparison is called an early result.
+pub const RECOMMENDED_RUNS: u64 = 4;
+/// A smaller difference never counts, however little the runs vary.
+pub const MIN_CHANGE_PCT: f64 = 0.25;
 pub const COMPARE_SCHEMA: &str = "virage.compare";
 /// Legacy v0.1 comparison schema accepted across 1.x (#49).
 pub const LEGACY_COMPARE_SCHEMA: &str = "benchflight.compare";
@@ -665,7 +674,7 @@ pub fn compare(a: &Value, b: &Value) -> Value {
 /// [`compare`] with the names of the two sides in its `notes` (the report
 /// compares sides C, D, ... against A).
 pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
-    let enough = |x: &Value| x["runs_valid"].as_u64().unwrap_or(0) >= MIN_RUNS_FOR_VERDICT;
+    let at_least = |x: &Value, runs: u64| x["runs_valid"].as_u64().unwrap_or(0) >= runs;
     let route_mismatch = a.pointer("/route/sha256") != b.pointer("/route/sha256");
     let intro_list = |x: &Value| -> Vec<String> {
         x.pointer("/comparability/story_intro_runs")
@@ -703,7 +712,7 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
         comparability_issues.push("port_settings_vary_within_series".to_owned());
     }
     let comparable = comparability_issues.is_empty();
-    let has_enough = enough(a) && enough(b);
+    let has_enough = at_least(a, MIN_RUNS_FOR_VERDICT) && at_least(b, MIN_RUNS_FOR_VERDICT);
     let judged = has_enough && comparable;
     let mut metrics = serde_json::Map::new();
     for (name, higher_better) in METRICS {
@@ -712,30 +721,46 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
             metrics.insert((*name).to_owned(), Value::Null);
             continue;
         };
-        let noise = ma["spread_pct"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .max(mb["spread_pct"].as_f64().unwrap_or(0.0));
-        let (delta_pct, beyond) = if am.abs() > f64::EPSILON {
-            let d = (bm - am) / am.abs() * 100.0;
-            (Some(r(d, 3)), d.abs() > noise)
-        } else if (bm - am).abs() <= f64::EPSILON {
-            (Some(0.0), false)
-        } else {
-            // Relative change from zero is undefined: the ranges must separate.
-            let f = |m: &Value, k: &str| m[k].as_f64().unwrap_or(0.0);
-            (None, f(mb, "min") > f(ma, "max") || f(mb, "max") < f(ma, "min"))
+        let delta = bm - am;
+        // Relative to A; undefined when A's mean is zero and B's is not.
+        let pct = |v: f64| {
+            if am.abs() > f64::EPSILON {
+                Some(v / am.abs() * 100.0)
+            } else {
+                (v.abs() <= f64::EPSILON).then_some(0.0)
+            }
         };
+        let side = |m: &Value| Some((m["stddev"].as_f64()?, m["n"].as_u64()?));
+        let zero = (am.abs() <= f64::EPSILON) != (bm.abs() <= f64::EPSILON);
+        let half = match (side(ma), side(mb)) {
+            (Some(a), Some(b)) if judged && a.1.min(b.1) >= MIN_RUNS_FOR_VERDICT => crate::welch::half_width(a, b),
+            _ => None,
+        };
+        let delta_pct = pct(delta);
+        // Counts and the worst frame are too uneven for a trustworthy range.
+        // No metric is negative: nothing can fall by more than 100 %.
+        let ranged = !zero && !name.starts_with("hitches_") && *name != "worst_ms";
+        let range_pct = half
+            .filter(|_| ranged)
+            .and_then(|h| Some([pct(delta - h)?.max(-100.0), pct(delta + h)?].map(|v| r(v, 3) + 0.0)));
+        let noise = half.filter(|_| !zero).and_then(pct).map(|h| h.max(MIN_CHANGE_PCT));
+        let f = |m: &Value, k: &str| m[k].as_f64().unwrap_or(0.0);
+        let beyond = half.map(|_| match (delta_pct, noise) {
+            (Some(d), Some(n)) => d.abs() > n,
+            // To or from zero: the ranges must separate.
+            _ => f(mb, "min") > f(ma, "max") || f(mb, "max") < f(ma, "min"),
+        });
         metrics.insert(
             (*name).to_owned(),
             json!({
                 "a_mean": r(am, 4),
                 "b_mean": r(bm, 4),
-                "delta": r(bm - am, 4),
-                "delta_pct": delta_pct,
+                "delta": r(delta, 4),
+                "delta_pct": delta_pct.map(|d| r(d, 3)),
+                "range_pct": range_pct,
                 "b_better": if *higher_better { bm > am } else { bm < am },
-                "noise_pct": r(noise, 3),
-                "beyond_noise": if judged { json!(beyond) } else { Value::Null },
+                "noise_pct": noise.map(|n| r(n, 3)),
+                "beyond_noise": beyond,
             }),
         );
     }
@@ -806,6 +831,12 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
             ));
         }
     }
+    if judged && !(at_least(a, RECOMMENDED_RUNS) && at_least(b, RECOMMENDED_RUNS)) {
+        notes.push(format!(
+            "early result: {} has {} and {} has {} valid run(s); run at least {RECOMMENDED_RUNS} per side, the more the better",
+            names.0, a["runs_valid"], names.1, b["runs_valid"]
+        ));
+    }
     json!({
         "schema": COMPARE_SCHEMA,
         "schema_version": 1,
@@ -829,7 +860,7 @@ pub fn compare_txt(c: &Value) -> String {
         }
     };
     let mut t = format!(
-        "VIrage A/B | route {} | A = {} | B = {}\nMetric               A          B          Delta %   Verdict\n",
+        "VIrage A/B | route {} | A = {} | B = {}\nMetric               A          B          Delta %   Likely range %      Verdict\n",
         c["route"].as_str().unwrap_or("?"),
         name("a"),
         name("b"),
@@ -844,17 +875,25 @@ pub fn compare_txt(c: &Value) -> String {
         let verdict = match (m["beyond_noise"].as_bool(), m["b_better"].as_bool()) {
             (None, _) if not_comparable => "no verdict (not comparable)",
             (None, _) => "no verdict (too few runs)",
+            // The range is on one side of zero: a change, but below the minimum.
+            (Some(false), _) if m["range_pct"][0].as_f64().zip(m["range_pct"][1].as_f64()).is_some_and(|(lo, hi)| lo * hi > 0.0) => {
+                "too small to count"
+            }
             (Some(false), _) => "within noise",
             (Some(true), Some(true)) => "B better",
             _ => "B worse",
         };
         t += &format!(
-            "{metric:<19}  {:<9.3}  {:<9.3}  {:>8}   {verdict}\n",
+            "{metric:<19}  {:<9.3}  {:<9.3}  {:>8}   {:<18}  {verdict}\n",
             m["a_mean"].as_f64().unwrap_or(0.0),
             m["b_mean"].as_f64().unwrap_or(0.0),
             m["delta_pct"]
                 .as_f64()
                 .map_or("n/a".to_owned(), |d| format!("{d:+.3}")),
+            match (m["range_pct"][0].as_f64(), m["range_pct"][1].as_f64()) {
+                (Some(lo), Some(hi)) => format!("{lo:+.2} to {hi:+.2}"),
+                _ => "n/a".to_owned(),
+            },
         );
     }
     for n in c["notes"].as_array().into_iter().flatten() {
@@ -1228,6 +1267,76 @@ mod tests {
         assert_eq!(named["metrics"], compare(&a, &other)["metrics"]);
     }
 
+    /// A summary with only what `compare` reads: `(n, mean, stddev)`.
+    fn side(metric: &str, n: u64, mean: f64, sd: f64) -> Value {
+        json!({"runs_valid": n, "route": {"name": "r", "sha256": "r"}, "metrics": {metric: {"n": n, "mean": mean, "stddev": sd}}})
+    }
+
+    #[test]
+    fn a_verdict_needs_three_runs_and_four_are_recommended() {
+        let of = |n: u64| {
+            let c = compare(&side("avg_fps", n, 60.0, 0.5), &side("avg_fps", n, 70.0, 0.5));
+            (c["metrics"]["avg_fps"].clone(), c["notes"].to_string())
+        };
+        let (m, notes) = of(2);
+        assert_eq!((&m["beyond_noise"], &m["range_pct"], &m["noise_pct"]), (&Value::Null, &Value::Null, &Value::Null));
+        assert!(m["delta_pct"].is_f64() && notes.contains("at least 3 per side"), "{notes}");
+        let (m, notes) = of(3);
+        assert_eq!(m["beyond_noise"], json!(true));
+        assert!(notes.contains("early result") && notes.contains("at least 4 per side"), "{notes}");
+        assert_eq!(of(4).1, "[]");
+    }
+
+    #[test]
+    fn a_minimum_change_applies_when_the_runs_do_not_vary() {
+        let cmp = |b: f64, sd: f64| {
+            let c = compare(&side("avg_fps", 4, 30.0, sd), &side("avg_fps", 4, b, sd));
+            c["metrics"]["avg_fps"].clone()
+        };
+        // Capped at 30 fps: no spread at all, or next to none.
+        for sd in [0.0, 0.0001] {
+            assert_eq!(cmp(30.0, sd)["beyond_noise"], json!(false));
+            assert_eq!(cmp(30.05, sd)["beyond_noise"], json!(false), "0.17 %");
+            assert_eq!(cmp(29.9, sd)["beyond_noise"], json!(true), "0.33 %");
+            assert_eq!(cmp(29.9, sd)["noise_pct"], json!(MIN_CHANGE_PCT));
+        }
+        assert_eq!(cmp(29.9, 0.0)["range_pct"], json!([-0.333, -0.333]));
+        // A side that varies keeps its own, larger limit.
+        assert_eq!(cmp(29.9, 0.3)["beyond_noise"], json!(false));
+    }
+
+    #[test]
+    fn ranges_fit_the_metric() {
+        // Nothing can fall by more than 100 %.
+        let c = compare(&side("stutter_pct", 3, 1.0, 1.7), &side("stutter_pct", 5, 0.2, 0.4));
+        let range = &c["metrics"]["stutter_pct"]["range_pct"];
+        assert_eq!(range[0], json!(-100.0), "{range}");
+        assert!(range[1].as_f64().unwrap() > 0.0, "{range}");
+        for name in ["hitches_50ms", "hitches_100ms", "hitches_250ms", "worst_ms"] {
+            let m = compare(&side(name, 5, 8.0, 2.0), &side(name, 5, 9.0, 2.0))["metrics"][name].clone();
+            assert_eq!((&m["range_pct"], &m["delta_pct"]), (&Value::Null, &json!(12.5)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_change_below_the_minimum_is_not_called_noise() {
+        let text = |b: f64| compare_txt(&compare(&side("avg_fps", 4, 100.0, 0.02), &side("avg_fps", 4, b, 0.02)));
+        assert!(text(100.2).contains("too small to count"), "{}", text(100.2));
+        assert!(text(100.0).contains("within noise") && text(100.5).contains("B better"));
+    }
+
+    #[test]
+    fn every_metric_is_judged() {
+        let a = series_summary(&docs(&[60.0, 61.0, 60.5], None), 3, vec![]);
+        let b = series_summary(&docs(&[70.0, 70.5, 69.5], None), 3, vec![]);
+        let c = compare(&a, &b);
+        for (name, _) in METRICS {
+            let m = &c["metrics"][*name];
+            assert!(m["beyond_noise"].is_boolean(), "{name}: {m}");
+        }
+        assert_eq!(c["metrics"]["low_1pct_avg_fps"]["range_pct"].as_array().map(Vec::len), Some(2));
+    }
+
     #[test]
     fn new_metrics_are_aggregated_and_cold_runs_are_flagged() {
         let mut runs = docs(&[60.0, 61.0, 62.0], None);
@@ -1271,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn comparison_from_zero_uses_separated_ranges() {
+    fn comparison_with_zero_uses_separated_ranges() {
         let a = series_summary(&docs(&[60.0, 61.0, 60.5], None), 3, vec![]);
         let mut runs_b = docs(&[60.0, 61.0, 60.5], None);
         for (_, d) in &mut runs_b {
@@ -1282,17 +1391,27 @@ mod tests {
         let h = &c["metrics"]["hitches_250ms"];
         assert_eq!(h["delta_pct"], Value::Null);
         assert_eq!(h["delta"], json!(2.0));
+        assert_eq!((&h["range_pct"], &h["noise_pct"]), (&Value::Null, &Value::Null));
         assert_eq!((h["beyond_noise"].as_bool(), h["b_better"].as_bool()), (Some(true), Some(false)));
         // Overlapping ranges (0..2 vs 0..0) are not beyond noise.
         runs_b[0].1["hitches_250ms"] = json!(0);
         runs_b[1].1["hitches_250ms"] = json!(0);
         let b2 = series_summary(&runs_b, 3, vec![]);
-        let c2 = compare(&b2, &a);
-        // A's mean is not zero: the relative rule applies (-100 % within a 300 % spread).
-        assert_eq!(c2["metrics"]["hitches_250ms"]["delta_pct"], json!(-100.0));
-        assert_eq!(c2["metrics"]["hitches_250ms"]["beyond_noise"], json!(false));
-        let c3 = compare(&a, &b2);
-        assert_eq!(c3["metrics"]["hitches_250ms"]["beyond_noise"], json!(false), "0..0 vs 0..2 overlap");
+        for c in [compare(&a, &b2), compare(&b2, &a)] {
+            assert_eq!(c["metrics"]["hitches_250ms"]["beyond_noise"], json!(false));
+        }
+        // From B's side the relative change exists again.
+        assert_eq!(compare(&b, &a)["metrics"]["hitches_250ms"]["delta_pct"], json!(-100.0));
+        // Every run of one side has hitches, no run of the other: both ways.
+        for (doc, n) in runs_b.iter_mut().zip([1, 1, 2]) {
+            doc.1["hitches_250ms"] = json!(n);
+        }
+        let b3 = series_summary(&runs_b, 3, vec![]);
+        for (c, better) in [(compare(&a, &b3), false), (compare(&b3, &a), true)] {
+            let h = &c["metrics"]["hitches_250ms"];
+            assert_eq!((h["beyond_noise"].as_bool(), h["b_better"].as_bool()), (Some(true), Some(better)), "{h}");
+            assert_eq!(h["noise_pct"], Value::Null);
+        }
         // Zero against zero: no change.
         let z = compare(&a, &a);
         assert_eq!(z["metrics"]["hitches_250ms"]["delta_pct"], json!(0.0));

@@ -609,6 +609,9 @@ the hashes do not claim to be a signature.
   no external resource (Content-Security-Policy `default-src 'none'`).
   - The run table shows each run's seal, with the settings label as
     tooltip.
+  - Every metric gets a verdict against A: Welch's t-test at 95 % over the
+    runs of both sides (`series::compare_sides`), from 3 valid runs a side and
+    for changes of more than 0.25 %.
   - The comparison has a "Game settings" row: each side's own verdict and,
     for every side, `settings::compare` against A over the valid measured
     runs of both sides. A side without such a run is `SETTINGS UNKNOWN`,
