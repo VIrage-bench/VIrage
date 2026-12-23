@@ -59,6 +59,9 @@ pub const SMALL_CHANGES_FROM_TOTAL: u64 = 12;
 /// A smaller difference never counts, however little the runs vary.
 pub const MIN_CHANGE_PCT: f64 = 0.25;
 pub const COMPARE_SCHEMA: &str = "virage.compare";
+/// 2: `noise_pct` is the smallest difference that counts (1: the larger
+/// spread of the two sides).
+pub const COMPARE_SCHEMA_VERSION: u32 = 2;
 /// Legacy v0.1 comparison schema accepted across 1.x (#49).
 pub const LEGACY_COMPARE_SCHEMA: &str = "benchflight.compare";
 
@@ -704,7 +707,7 @@ pub fn advice(names: (&str, &str), (a, b): (u64, u64), issues: &[String]) -> Val
             "story_intro_running" => "Run again after the story introduction.",
             _ => "See the notes for what to change.",
         };
-        let mut text = "More logs won't fix this comparison.".to_owned();
+        let mut text = "More runs won't fix this comparison.".to_owned();
         for f in issues.iter().map(fix) {
             if !text.contains(f) {
                 text += &format!(" {f}");
@@ -715,9 +718,9 @@ pub fn advice(names: (&str, &str), (a, b): (u64, u64), issues: &[String]) -> Val
     let target = |own: u64, other: u64| own.max(fair_minimum(other.max(MIN_RUNS_FOR_VERDICT)));
     let (to_a, to_b) = (target(a, b), target(b, a));
     let needs = (to_a - a, to_b - b);
-    let logs = |n: u64| if n == 1 { "1 log".to_owned() } else { format!("{n} logs") };
-    let have = format!("{} has {} and {} has {}", names.0, logs(a), names.1, logs(b));
-    let again = |side: &str, to: u64| format!("Run {side} again with at least {} logs", to.max(RECOMMENDED_RUNS));
+    let runs = |n: u64| if n == 1 { "1 run".to_owned() } else { format!("{n} runs") };
+    let have = format!("{} has {} and {} has {}", names.0, runs(a), names.1, runs(b));
+    let again = |side: &str, to: u64| format!("Run {side} again with at least {} runs", to.max(RECOMMENDED_RUNS));
     if needs != (0, 0) {
         let few = a.min(b) < MIN_RUNS_FOR_VERDICT;
         let todo = match needs {
@@ -739,8 +742,8 @@ pub fn advice(names: (&str, &str), (a, b): (u64, u64), issues: &[String]) -> Val
         (true, false) => again(names.0, 0),
         (false, true) => again(names.1, 0),
         (false, false) => {
-            let with = if a == b { format!("{a} logs each") } else { format!("{a} and {b} logs") };
-            return say("small_changes", format!("With {with}, small differences may not show up. Add more logs to catch them."), needs);
+            let with = if a == b { format!("{a} runs each") } else { format!("{a} and {b} runs") };
+            return say("small_changes", format!("With {with}, small differences may not show up. Add more runs to catch them."), needs);
         }
     };
     say("rough", format!("Rough estimate: {have}. {todo} for more accurate results. The more, the better."), needs)
@@ -956,7 +959,7 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
     let advice = advice(names, (valid(a), valid(b)), &comparability_issues);
     json!({
         "schema": COMPARE_SCHEMA,
-        "schema_version": 1,
+        "schema_version": COMPARE_SCHEMA_VERSION,
         "route": a["route"]["name"],
         "comparable": comparable,
         "comparability_issues": comparability_issues,
@@ -1365,7 +1368,7 @@ mod tests {
         let b = series_summary(&docs(&[70.0, 70.5, 69.5], None), 3, vec![]);
         let same = series_summary(&docs(&[60.2, 60.9, 60.4], None), 3, vec![]);
         let c = compare(&a, &b);
-        assert_eq!(c["schema"], json!(COMPARE_SCHEMA));
+        assert_eq!((&c["schema"], &c["schema_version"]), (&json!("virage.compare"), &json!(2)));
         let fps = &c["metrics"]["avg_fps"];
         assert!(fps["delta_pct"].as_f64().unwrap() > 10.0);
         assert_eq!(
@@ -1454,19 +1457,19 @@ mod tests {
     }
 
     #[test]
-    fn the_advice_names_the_side_and_the_logs() {
+    fn the_advice_names_the_side_and_the_runs() {
         let text = |a: u64, b: u64| advice(("A", "C"), (a, b), &[])["text"].as_str().unwrap_or("").to_owned();
-        assert_eq!(text(1, 4), "No verdict yet: A has 1 log and C has 4 logs. A needs at least 2 more. Run A again with at least 4 logs.");
-        assert_eq!(text(2, 2), "No verdict yet: A has 2 logs and C has 2 logs. A needs at least 1 more and C at least 1 more. Run both again with at least 4 logs each.");
-        assert_eq!(text(10, 3), "Not a fair comparison yet: A has 10 logs and C has 3 logs. C needs at least 2 more. Run C again with at least 5 logs.");
-        assert_eq!(text(3, 5), "Not a fair comparison yet: A has 3 logs and C has 5 logs. A needs at least 1 more. Run A again with at least 4 logs.");
-        assert_eq!(text(3, 3), "Rough estimate: A has 3 logs and C has 3 logs. Run both again with at least 4 logs each for more accurate results. The more, the better.");
-        assert_eq!(text(4, 4), "With 4 logs each, small differences may not show up. Add more logs to catch them.");
-        assert_eq!(text(4, 5), "With 4 and 5 logs, small differences may not show up. Add more logs to catch them.");
+        assert_eq!(text(1, 4), "No verdict yet: A has 1 run and C has 4 runs. A needs at least 2 more. Run A again with at least 4 runs.");
+        assert_eq!(text(2, 2), "No verdict yet: A has 2 runs and C has 2 runs. A needs at least 1 more and C at least 1 more. Run both again with at least 4 runs each.");
+        assert_eq!(text(10, 3), "Not a fair comparison yet: A has 10 runs and C has 3 runs. C needs at least 2 more. Run C again with at least 5 runs.");
+        assert_eq!(text(3, 5), "Not a fair comparison yet: A has 3 runs and C has 5 runs. A needs at least 1 more. Run A again with at least 4 runs.");
+        assert_eq!(text(3, 3), "Rough estimate: A has 3 runs and C has 3 runs. Run both again with at least 4 runs each for more accurate results. The more, the better.");
+        assert_eq!(text(4, 4), "With 4 runs each, small differences may not show up. Add more runs to catch them.");
+        assert_eq!(text(4, 5), "With 4 and 5 runs, small differences may not show up. Add more runs to catch them.");
         let issues = ["different_route".to_owned(), "different_port_settings".to_owned(), "different_route".to_owned()];
         let v = advice(("A", "B"), (3, 10), &issues);
         assert_eq!((v["kind"].as_str(), v["a_needs"].as_u64()), (Some("not_comparable"), Some(0)));
-        assert_eq!(v["text"], json!("More logs won't fix this comparison. Run both sides again on the same route. Run both sides again with the same port settings."));
+        assert_eq!(v["text"], json!("More runs won't fix this comparison. Run both sides again on the same route. Run both sides again with the same port settings."));
     }
 
     #[test]

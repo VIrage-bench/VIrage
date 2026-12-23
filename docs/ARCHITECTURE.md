@@ -618,6 +618,8 @@ the hashes do not claim to be a signature.
     the other (and how many it needs), or when 3 runs on a side make it a
     rough estimate. From 4 a side a fair comparison has no warning; below 12
     runs in total a plain note says that small differences may not show up.
+  - The comparison document is `virage.compare` `schema_version` 2: in 1,
+    `noise_pct` was the larger spread of the two sides.
   - The comparison has a "Game settings" row: each side's own verdict and,
     for every side, `settings::compare` against A over the valid measured
     runs of both sides. A side without such a run is `SETTINGS UNKNOWN`,

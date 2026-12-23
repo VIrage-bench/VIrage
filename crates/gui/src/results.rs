@@ -465,7 +465,7 @@ mod tests {
         assert!(cmp.warnings.is_empty(), "{:?}", cmp.warnings);
         assert_eq!(cmp.advice.len(), 1);
         let first = &rows[0].name;
-        assert!(cmp.advice[0].0 && cmp.advice[0].1.starts_with(&format!("No verdict yet: {first} has 2 logs and ")), "{:?}", cmp.advice);
+        assert!(cmp.advice[0].0 && cmp.advice[0].1.starts_with(&format!("No verdict yet: {first} has 2 runs and ")), "{:?}", cmp.advice);
 
         // A side with zero valid measured docs must force SETTINGS UNKNOWN, not SINGLE RUN.
         let mut empty_side = rows[1].clone();
