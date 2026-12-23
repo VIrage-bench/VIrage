@@ -5,25 +5,42 @@
 
 /// Two-sided error rate: nothing changed, yet a difference is called, in
 /// about 5 of 100 comparisons.
-const ALPHA: f64 = 0.05;
+pub const ALPHA: f64 = 0.05;
 
-/// Half the width of the 95 % confidence interval of `mean B - mean A`, in
-/// the metric's own unit. 0 when neither side varies; `None` when a side has
-/// fewer than two values or a value is not finite.
-pub fn half_width((sd_a, n_a): (f64, u64), (sd_b, n_b): (f64, u64)) -> Option<f64> {
+/// What Welch's test needs of two sides: the variance of the difference of the means and its degrees of
+/// freedom (Welch-Satterthwaite).
+fn combine((sd_a, n_a): (f64, u64), (sd_b, n_b): (f64, u64)) -> Option<(f64, f64)> {
     if n_a < 2 || n_b < 2 || !sd_a.is_finite() || !sd_b.is_finite() {
         return None;
     }
     let (va, vb) = (sd_a * sd_a / n_a as f64, sd_b * sd_b / n_b as f64);
     let var = va + vb;
     if var <= 0.0 {
-        return Some(0.0);
+        return Some((0.0, 1.0));
     }
-    // Welch-Satterthwaite; as shares of the total, so tiny variances do not
-    // underflow when squared.
+    // As shares of the total, so tiny variances do not underflow when squared.
     let (sa, sb) = (va / var, vb / var);
     let df = 1.0 / (sa * sa / (n_a - 1) as f64 + sb * sb / (n_b - 1) as f64);
-    Some(t_critical(df) * var.sqrt()).filter(|h| h.is_finite())
+    var.is_finite().then_some((var, df))
+}
+
+/// Half the width of the 95 % confidence interval of `mean B - mean A`, in
+/// the metric's own unit, from `(standard deviation, runs)` of each side. 0
+/// when neither side varies; `None` when a side has fewer than two values or a
+/// value is not finite.
+pub fn half_width(a: (f64, u64), b: (f64, u64)) -> Option<f64> {
+    let (var, df) = combine(a, b)?;
+    Some(t_critical(df) * var.sqrt())
+}
+
+/// How often runs that vary this much differ by `delta` or more when nothing
+/// changed. `None` as in [`half_width`].
+pub fn p_value(delta: f64, a: (f64, u64), b: (f64, u64)) -> Option<f64> {
+    let (var, df) = combine(a, b)?;
+    if var <= 0.0 {
+        return Some(if delta == 0.0 { 1.0 } else { 0.0 });
+    }
+    Some(two_sided_p(delta.abs() / var.sqrt(), df))
 }
 
 /// The `t` that Student's distribution with `df` degrees of freedom exceeds
@@ -113,6 +130,16 @@ mod tests {
             assert!((got - half).abs() < 2e-6, "{a:?} {b:?}: {got}");
             assert_eq!(half_width(b, a), Some(got), "the same from either side");
         }
+    }
+
+    #[test]
+    fn the_p_value_is_5_percent_at_the_end_of_the_range() {
+        for (a, b) in [((0.9312, 3), (1.2045, 3)), ((4.5, 3), (1.25, 8)), ((2.1, 10), (1.9, 12))] {
+            let half = half_width(a, b).unwrap();
+            assert!((p_value(half, a, b).unwrap() - ALPHA).abs() < 1e-9 && p_value(-half * 1.01, a, b).unwrap() < ALPHA);
+        }
+        assert_eq!((p_value(0.0, (0.0, 3), (0.0, 3)), p_value(0.1, (0.0, 3), (0.0, 3))), (Some(1.0), Some(0.0)));
+        assert_eq!(p_value(1.0, (1.0, 1), (1.0, 5)), None);
     }
 
     #[test]

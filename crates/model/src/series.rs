@@ -20,6 +20,17 @@
 //! change, hitch counts and the worst frame have no range: few and uneven
 //! values, which the test's range does not fit.
 //!
+//! A comparison judges up to 19 numbers, and with that many some differ by
+//! chance. The average FPS stands on its own; every other difference beyond
+//! the noise is `maybe` real (`"chance"`) unless it also holds in Holm's test
+//! over all of them (S. Holm, Scand. J. Statist. 6, 1979). Memory shifts with
+//! every game start, so its differences are `maybe` (`"game_start"`) unless
+//! every run of both sides had a game start of its own.
+//!
+//! `advice` says when a comparison is not fair (one side has too few runs for
+//! the other, [`fair_minimum`]) or a rough estimate (3 runs on a side), and
+//! what to run; or, as a plain note, that small differences may not show up.
+//!
 //! `warnings` are generated from the run documents (mixed routes, hosts,
 //! labels or builds, runs that were the first flight of their game process,
 //! suspected cold caches, frame generation that differs between runs, runs
@@ -40,8 +51,11 @@ pub const SERIES_SCHEMA: &str = "virage.series";
 pub const LEGACY_SERIES_SCHEMA: &str = "benchflight.series";
 /// Valid runs each side needs for an A/B verdict.
 pub const MIN_RUNS_FOR_VERDICT: u64 = 3;
-/// Below this many runs a side, a comparison is called an early result.
+/// The runs a side to recommend at least; the more, the better.
 pub const RECOMMENDED_RUNS: u64 = 4;
+/// With fewer runs than this on both sides together, a change of twice the
+/// noise is found in less than 80 % of cases (simulated; 63 % at 4 and 4).
+pub const SMALL_CHANGES_FROM_TOTAL: u64 = 12;
 /// A smaller difference never counts, however little the runs vary.
 pub const MIN_CHANGE_PCT: f64 = 0.25;
 pub const COMPARE_SCHEMA: &str = "virage.compare";
@@ -666,6 +680,87 @@ pub fn series_txt(sum: &Value) -> String {
     t
 }
 
+/// The fewest runs that are fair against a side with `other` runs. With fewer,
+/// Welch's t-test called a change that was not there in more than 7.5 % of
+/// comparisons for at least one kind of data (simulated: 24 kinds, one side up
+/// to 3 times noisier).
+pub fn fair_minimum(other: u64) -> u64 {
+    match other {
+        0..=4 => 3,
+        5 | 6 => 4,
+        _ => other.div_ceil(2).max(5),
+    }
+}
+
+/// What the reader should know about the number of runs, `null` when there is
+/// nothing to say. It looks at the counts only, never at the result.
+pub fn advice(names: (&str, &str), (a, b): (u64, u64), issues: &[String]) -> Value {
+    let say = |kind: &str, text: String, needs: (u64, u64)| json!({ "kind": kind, "text": text, "a_needs": needs.0, "b_needs": needs.1 });
+    if !issues.is_empty() {
+        let fix = |issue: &String| match issue.as_str() {
+            "different_route" => "Run both sides again on the same route.",
+            "different_port_settings" => "Run both sides again with the same port settings.",
+            "port_settings_vary_within_series" => "Keep the port's settings the same for every run.",
+            "story_intro_running" => "Run again after the story introduction.",
+            _ => "See the notes for what to change.",
+        };
+        let mut text = "More logs won't fix this comparison.".to_owned();
+        for f in issues.iter().map(fix) {
+            if !text.contains(f) {
+                text += &format!(" {f}");
+            }
+        }
+        return say("not_comparable", text, (0, 0));
+    }
+    let target = |own: u64, other: u64| own.max(fair_minimum(other.max(MIN_RUNS_FOR_VERDICT)));
+    let (to_a, to_b) = (target(a, b), target(b, a));
+    let needs = (to_a - a, to_b - b);
+    let logs = |n: u64| if n == 1 { "1 log".to_owned() } else { format!("{n} logs") };
+    let have = format!("{} has {} and {} has {}", names.0, logs(a), names.1, logs(b));
+    let again = |side: &str, to: u64| format!("Run {side} again with at least {} logs", to.max(RECOMMENDED_RUNS));
+    if needs != (0, 0) {
+        let few = a.min(b) < MIN_RUNS_FOR_VERDICT;
+        let todo = match needs {
+            (n, 0) => format!("{} needs at least {n} more. {}.", names.0, again(names.0, to_a)),
+            (0, n) => format!("{} needs at least {n} more. {}.", names.1, again(names.1, to_b)),
+            (n, m) => format!("{} needs at least {n} more and {} at least {m} more. {} each.", names.0, names.1, again("both", to_a.max(to_b))),
+        };
+        return if few {
+            say("too_few", format!("No verdict yet: {have}. {todo}"), needs)
+        } else {
+            say("unfair", format!("Not a fair comparison yet: {have}. {todo}"), needs)
+        };
+    }
+    if a + b >= SMALL_CHANGES_FROM_TOTAL {
+        return Value::Null;
+    }
+    let todo = match (a < RECOMMENDED_RUNS, b < RECOMMENDED_RUNS) {
+        (true, true) => format!("{} each", again("both", 0)),
+        (true, false) => again(names.0, 0),
+        (false, true) => again(names.1, 0),
+        (false, false) => {
+            let with = if a == b { format!("{a} logs each") } else { format!("{a} and {b} logs") };
+            return say("small_changes", format!("With {with}, small differences may not show up. Add more logs to catch them."), needs);
+        }
+    };
+    say("rough", format!("Rough estimate: {have}. {todo} for more accurate results. The more, the better."), needs)
+}
+
+/// Holm's test over the `p` of several numbers: which still hold when all of
+/// them are looked at together.
+fn hold_together(p: &[f64]) -> Vec<bool> {
+    let mut order: Vec<usize> = (0..p.len()).collect();
+    order.sort_by(|x, y| p[*x].total_cmp(&p[*y]));
+    let mut holds = vec![false; p.len()];
+    for (k, i) in order.into_iter().enumerate() {
+        if p[i] >= crate::welch::ALPHA / (p.len() - k) as f64 {
+            break;
+        }
+        holds[i] = true;
+    }
+    holds
+}
+
 /// Compares series B against baseline A (both `series_summary` documents).
 pub fn compare(a: &Value, b: &Value) -> Value {
     compare_sides(a, b, ("A", "B"))
@@ -714,7 +809,10 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
     let comparable = comparability_issues.is_empty();
     let has_enough = at_least(a, MIN_RUNS_FOR_VERDICT) && at_least(b, MIN_RUNS_FOR_VERDICT);
     let judged = has_enough && comparable;
+    // Every valid run was the first of its game process.
+    let own_starts = [a, b].iter().all(|x| x.pointer("/comparability/cold_start_runs").and_then(Value::as_array).is_some_and(|l| l.len() as u64 == x["runs_valid"]));
     let mut metrics = serde_json::Map::new();
+    let mut others: Vec<(&str, f64)> = Vec::new();
     for (name, higher_better) in METRICS {
         let (ma, mb) = (&a["metrics"][*name], &b["metrics"][*name]);
         let (Some(am), Some(bm)) = (ma["mean"].as_f64(), mb["mean"].as_f64()) else {
@@ -750,6 +848,15 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
             // To or from zero: the ranges must separate.
             _ => f(mb, "min") > f(ma, "max") || f(mb, "max") < f(ma, "min"),
         });
+        if let (Some(beyond), true, Some(sa), Some(sb)) = (beyond, *name != "avg_fps", side(ma), side(mb)) {
+            let p = match (beyond, zero) {
+                (false, _) => 1.0,
+                (true, false) => crate::welch::p_value(delta, sa, sb).unwrap_or(1.0),
+                // Separated ranges: the share of all ways to split the runs.
+                (true, true) => 2.0 / (1..=sa.1).fold(1.0, |c, i| c * (sb.1 + i) as f64 / i as f64),
+            };
+            others.push((name, p));
+        }
         metrics.insert(
             (*name).to_owned(),
             json!({
@@ -761,8 +868,22 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
                 "b_better": if *higher_better { bm > am } else { bm < am },
                 "noise_pct": noise.map(|n| r(n, 3)),
                 "beyond_noise": beyond,
+                "maybe": Value::Null,
             }),
         );
+    }
+    let holds = hold_together(&others.iter().map(|o| o.1).collect::<Vec<_>>());
+    for ((name, _), holds) in others.iter().zip(holds) {
+        let m = &mut metrics[*name];
+        if m["beyond_noise"] == Value::Bool(true) {
+            m["maybe"] = if name.ends_with("_mb") && !own_starts {
+                json!("game_start")
+            } else if holds {
+                Value::Null
+            } else {
+                json!("chance")
+            };
+        }
     }
     let side = |x: &Value| {
         json!({
@@ -831,12 +952,8 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
             ));
         }
     }
-    if judged && !(at_least(a, RECOMMENDED_RUNS) && at_least(b, RECOMMENDED_RUNS)) {
-        notes.push(format!(
-            "early result: {} has {} and {} has {} valid run(s); run at least {RECOMMENDED_RUNS} per side, the more the better",
-            names.0, a["runs_valid"], names.1, b["runs_valid"]
-        ));
-    }
+    let valid = |x: &Value| x["runs_valid"].as_u64().unwrap_or(0);
+    let advice = advice(names, (valid(a), valid(b)), &comparability_issues);
     json!({
         "schema": COMPARE_SCHEMA,
         "schema_version": 1,
@@ -846,6 +963,7 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
         "a": side(a),
         "b": side(b),
         "metrics": metrics,
+        "advice": advice,
         "notes": notes,
     })
 }
@@ -880,6 +998,8 @@ pub fn compare_txt(c: &Value) -> String {
                 "too small to count"
             }
             (Some(false), _) => "within noise",
+            (Some(true), Some(true)) if m["maybe"].is_string() => "B maybe better",
+            (Some(true), _) if m["maybe"].is_string() => "B maybe worse",
             (Some(true), Some(true)) => "B better",
             _ => "B worse",
         };
@@ -895,6 +1015,9 @@ pub fn compare_txt(c: &Value) -> String {
                 _ => "n/a".to_owned(),
             },
         );
+    }
+    if let Some(text) = c["advice"]["text"].as_str() {
+        t += &format!("{text}\n");
     }
     for n in c["notes"].as_array().into_iter().flatten() {
         t += &format!("Note: {}\n", n.as_str().unwrap_or(""));
@@ -1283,8 +1406,123 @@ mod tests {
         assert!(m["delta_pct"].is_f64() && notes.contains("at least 3 per side"), "{notes}");
         let (m, notes) = of(3);
         assert_eq!(m["beyond_noise"], json!(true));
-        assert!(notes.contains("early result") && notes.contains("at least 4 per side"), "{notes}");
-        assert_eq!(of(4).1, "[]");
+        assert_eq!((notes.as_str(), of(4).1.as_str()), ("[]", "[]"), "the count is in `advice`");
+    }
+
+    #[test]
+    fn the_advice_follows_the_counts_at_every_edge() {
+        let of = |a: u64, b: u64| {
+            let v = advice(("A", "B"), (a, b), &[]);
+            let n = |k: &str| v[k].as_u64().unwrap_or(0);
+            (v["kind"].as_str().unwrap_or("none").to_owned(), n("a_needs"), n("b_needs"))
+        };
+        for ((a, b), kind, needs) in [
+            ((0, 4), "too_few", (3, 0)),
+            ((2, 2), "too_few", (1, 1)),
+            ((2, 4), "too_few", (1, 0)),
+            ((2, 10), "too_few", (3, 0)),
+            ((3, 3), "rough", (0, 0)),
+            ((3, 4), "rough", (0, 0)),
+            ((3, 5), "unfair", (1, 0)),
+            ((3, 10), "unfair", (2, 0)),
+            ((4, 4), "small_changes", (0, 0)),
+            ((4, 5), "small_changes", (0, 0)),
+            ((5, 5), "small_changes", (0, 0)),
+            ((4, 6), "small_changes", (0, 0)),
+            ((4, 7), "unfair", (1, 0)),
+            ((5, 6), "small_changes", (0, 0)),
+            ((5, 7), "none", (0, 0)),
+            ((5, 10), "none", (0, 0)),
+            ((6, 6), "none", (0, 0)),
+            ((5, 11), "unfair", (1, 0)),
+            ((6, 12), "none", (0, 0)),
+            ((10, 20), "none", (0, 0)),
+            ((10, 21), "unfair", (1, 0)),
+            ((50, 100), "none", (0, 0)),
+        ] {
+            assert_eq!(of(a, b), (kind.to_owned(), needs.0, needs.1), "{a} v {b}");
+            assert_eq!(of(b, a), (kind.to_owned(), needs.1, needs.0), "{b} v {a}");
+        }
+        // What it asks for is enough, and one run less is not.
+        for a in 0..=100 {
+            for b in 0..=100 {
+                let (_, x, y) = of(a, b);
+                assert!((of(a + x, b + y).1, of(a + x, b + y).2) == (0, 0), "{a} v {b}");
+                assert!(x == 0 || of(a + x - 1, b + y).1 > 0, "{a} v {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_advice_names_the_side_and_the_logs() {
+        let text = |a: u64, b: u64| advice(("A", "C"), (a, b), &[])["text"].as_str().unwrap_or("").to_owned();
+        assert_eq!(text(1, 4), "No verdict yet: A has 1 log and C has 4 logs. A needs at least 2 more. Run A again with at least 4 logs.");
+        assert_eq!(text(2, 2), "No verdict yet: A has 2 logs and C has 2 logs. A needs at least 1 more and C at least 1 more. Run both again with at least 4 logs each.");
+        assert_eq!(text(10, 3), "Not a fair comparison yet: A has 10 logs and C has 3 logs. C needs at least 2 more. Run C again with at least 5 logs.");
+        assert_eq!(text(3, 5), "Not a fair comparison yet: A has 3 logs and C has 5 logs. A needs at least 1 more. Run A again with at least 4 logs.");
+        assert_eq!(text(3, 3), "Rough estimate: A has 3 logs and C has 3 logs. Run both again with at least 4 logs each for more accurate results. The more, the better.");
+        assert_eq!(text(4, 4), "With 4 logs each, small differences may not show up. Add more logs to catch them.");
+        assert_eq!(text(4, 5), "With 4 and 5 logs, small differences may not show up. Add more logs to catch them.");
+        let issues = ["different_route".to_owned(), "different_port_settings".to_owned(), "different_route".to_owned()];
+        let v = advice(("A", "B"), (3, 10), &issues);
+        assert_eq!((v["kind"].as_str(), v["a_needs"].as_u64()), (Some("not_comparable"), Some(0)));
+        assert_eq!(v["text"], json!("More logs won't fix this comparison. Run both sides again on the same route. Run both sides again with the same port settings."));
+    }
+
+    #[test]
+    fn a_difference_that_only_holds_on_its_own_is_maybe() {
+        assert_eq!(hold_together(&[0.04, 0.001, 0.02, 1.0]), [false, true, false, false], "0.02 > 0.05 / 3 stops it");
+        assert_eq!(hold_together(&[0.012, 0.001, 0.016]), [true, true, true]);
+        assert!(hold_together(&[]).is_empty());
+
+        let of = |b: [(f64, f64); 3], starts: usize| {
+            let make = |v: [(f64, f64); 3]| {
+                let names = ["avg_fps", "p99_ms", "vram_peak_mb"];
+                let m: serde_json::Map<String, Value> = names.iter().zip(v).map(|(k, (mean, sd))| ((*k).to_owned(), json!({ "n": 4, "mean": mean, "stddev": sd }))).collect();
+                json!({ "runs_valid": 4, "comparability": { "cold_start_runs": vec![1; starts] }, "route": { "sha256": "r" }, "metrics": m })
+            };
+            let c = compare(&make([(60.0, 0.5), (20.0, 0.5), (8000.0, 10.0)]), &make(b));
+            (["avg_fps", "p99_ms", "vram_peak_mb"].map(|k| c["metrics"][k]["maybe"].clone()), compare_txt(&c))
+        };
+        // p of about 0.035: a verdict for the average FPS, "maybe" for the P99.
+        let (maybe, txt) = of([(61.0, 0.5), (21.0, 0.5), (8000.0, 10.0)], 4);
+        assert_eq!(maybe, [Value::Null, json!("chance"), Value::Null]);
+        assert!(txt.contains("B better") && txt.contains("B maybe worse"), "{txt}");
+        // Far beyond the noise: full. Memory only with a game start per run.
+        let far = [(61.0, 0.5), (30.0, 0.5), (9000.0, 10.0)];
+        assert_eq!(of(far, 4).0, [Value::Null, Value::Null, Value::Null]);
+        assert_eq!(of(far, 1).0, [Value::Null, Value::Null, json!("game_start")]);
+    }
+
+    #[test]
+    fn memory_has_a_full_verdict_only_with_a_game_start_per_run() {
+        let of = |first: &[bool]| {
+            let side = |vram: f64| {
+                let mut runs = docs(&vec![60.0; first.len()], None);
+                for (i, (_, d)) in runs.iter_mut().enumerate() {
+                    d["first_flight_in_process"] = json!(first[i]);
+                    d["vram_peak_mb"] = json!(vram + i as f64);
+                }
+                series_summary(&runs, first.len() as u32, vec![])
+            };
+            compare(&side(5000.0), &side(6000.0))["metrics"]["vram_peak_mb"]["maybe"].clone()
+        };
+        assert_eq!(of(&[false; 4]), json!("game_start"), "after a prewarm run");
+        assert_eq!(of(&[true, false, false, false]), json!("game_start"), "restarted after the prewarm run");
+        assert_eq!(of(&[true; 4]), Value::Null, "a fresh process per run");
+    }
+
+    #[test]
+    fn the_summary_keeps_its_members() {
+        // The verifier recomputes a saved summary: a new member here makes
+        // every folder saved before it fail.
+        let sum = series_summary(&docs(&[60.0], None), 1, vec![]);
+        let keys: Vec<&str> = sum.as_object().unwrap().keys().map(String::as_str).collect();
+        let want = [
+            "comparability", "host_exe", "integrity", "label", "metrics", "mod", "notes", "prewarm", "route", "runs",
+            "runs_completed", "runs_planned", "runs_valid", "schema", "schema_version", "series_id", "warnings",
+        ];
+        assert_eq!(keys, want);
     }
 
     #[test]

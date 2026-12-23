@@ -249,6 +249,8 @@ tbody tr.click:hover, tbody tr.click:focus { background: var(--brush); outline: 
 .good { color: var(--good-text); font-weight: 650; }
 .bad { color: var(--critical); font-weight: 650; }
 .muted { color: var(--text-dim); }
+.maybe { color: var(--text-secondary); font-weight: 650; }
+.advice { background: var(--warning-soft); border: 1px solid var(--warning-border); padding: 10px 14px; border-radius: 6px; margin: 0 0 14px; font-size: 13px; font-weight: 500; }
 .scroll { overflow-x: auto; max-width: 100%; }
 #compare th, #compare td { white-space: normal; }
 #compare th:first-child, #compare td:first-child { min-width: 165px; }
@@ -320,13 +322,15 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
 <main>
   <div id="err" class="banner" role="alert" hidden></div>
   <div id="verdict-bar" class="verdict-bar"></div>
+  <div id="advice" title="A log is one valid measured run. This looks at the number of runs only, never at which side is better."></div>
   <div id="kpi-strip" class="kpi-grid"></div>
+  <div id="advice-plain"></div>
   <section class="card">
     <div class="card-head">
-      <h2>Comparison <span class="help-tip" tabindex="0" title="Mean over valid measured runs of each side (prewarm excluded). Verdicts use Welch's t-test at 95%: a difference counts only when it is larger than the runs' own noise. The range in brackets is where the real change likely is. Each verdict can call a change that is not there about 5 times in 100.">?</span></h2>
+      <h2>Comparison <span class="help-tip" tabindex="0" title="Mean over valid measured runs of each side (prewarm excluded). Verdicts use Welch's t-test at 95%: a difference counts only when it is larger than the runs' own noise. The range in brackets is where the real change likely is. Average FPS has a verdict of its own, which can call a change that is not there about 5 times in 100. Any other difference is &quot;maybe&quot; unless it also holds when all numbers are looked at together (Holm). Memory shifts with every game start, so it is &quot;maybe&quot; unless every run had its own game start.">?</span></h2>
     </div>
     <p class="hint">Game settings are read from memory at the start and end of every measurement: FAIR MATCH holds only when every valid run of both sides used identical graphics settings.</p>
-    <p class="hint">With this many numbers, one can look different by chance. Average FPS is the main one.</p>
+    <p class="hint">With this many numbers, one can look different by chance: &quot;maybe&quot; marks those. Average FPS is the main one.</p>
     <div class="scroll" id="compare"></div>
     <ul class="warnings" id="warnings"></ul>
     <div class="scroll" id="settings-diff"></div>
@@ -1086,8 +1090,11 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
         ? { text: '≈ too small to count' + shown, short: '≈ too small to count', cls: 'muted', title: title + ': below the 0.25 % that counts' }
         : { text: '≈ within noise' + shown, short: '≈ within noise', cls: 'muted', title: 'no change found; ' + (title ? title + '; ' : '') + 'more runs show smaller changes' };
     }
-    const call = c.b_better ? '▲ ' + diff + ' better' : '▼ ' + diff + ' worse';
-    return { text: call + shown, short: call, cls: c.b_better ? 'good' : 'bad', title: title };
+    const call = (c.b_better ? '▲ ' : '▼ ') + diff + (c.maybe ? ' maybe' : '') + (c.b_better ? ' better' : ' worse');
+    const why = c.maybe === 'game_start'
+      ? 'memory shifts with every game start: only a game start per run on both sides can tell'
+      : c.maybe ? 'with this many numbers this one could be chance: more runs can tell' : '';
+    return { text: call + shown, short: call, cls: c.maybe ? 'maybe' : c.b_better ? 'good' : 'bad', title: [title, why].filter(Boolean).join('; ') };
   }
   function verdictCell(c, cmp, key) {
     const v = verdictText(c, cmp, key);
@@ -1096,7 +1103,14 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
   function settingsCell(s) {
     return el('td', { class: s.class, title: s.title || s.cfg, text: (s.class === 'good' ? '✔ ' : '') + s.verdict });
   }
+  // plain: a note under the result, nothing is wrong. Otherwise a warning above it.
+  function adviceTexts(plain) {
+    const all = GROUPS.map(function (grp) { return grp.compare && grp.compare.advice; }).filter(function (a) { return a && (a.kind === 'small_changes') === plain; });
+    return Array.from(new Set(all.map(function (a) { return a.text; })));
+  }
   function buildCompare() {
+    document.getElementById('advice').replaceChildren(...adviceTexts(false).map(function (text) { return el('p', { class: 'advice', text: text }); }));
+    document.getElementById('advice-plain').replaceChildren(...adviceTexts(true).map(function (text) { return el('p', { class: 'hint', text: text }); }));
     const head = el('tr', null, el('th', { text: 'Metric' }));
     GROUPS.forEach(function (grp, g) {
       const sw = el('span', { class: 'swatch' });
@@ -1757,7 +1771,23 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     }
     y = drawFrames(p, list, x0, y + 14, w, 300);
     y = drawTable(p, y + 10);
-    y += 30;
+    y += 8;
+    for (const text of adviceTexts(false).concat(adviceTexts(true))) {
+      const plain = adviceTexts(true).indexOf(text) >= 0;
+      const style = plain ? { size: 13, weight: 400, fill: ink2 } : { size: 13, weight: 600, fill: ink };
+      let line = '';
+      for (const word of text.split(' ')) {
+        if (line && measure(line + ' ' + word, 13, 600) > w) {
+          y += 18;
+          p.text(x0, y, line, style);
+          line = '';
+        }
+        line += (line ? ' ' : '') + word;
+      }
+      y += 18;
+      p.text(x0, y, line, style);
+    }
+    y += 22;
     p.textRun(x1, y, [{ text: MARK, fill: ink2 }, { text: PROJECT_URL, fill: ink, weight: 600, gap: 18 }], 12);
     return y + GPAD - 8;
   }

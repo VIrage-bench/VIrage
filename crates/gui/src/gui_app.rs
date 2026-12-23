@@ -3912,6 +3912,18 @@ impl CompanionApp {
                     },
                 );
 
+                for (warning, a) in &cmp.advice {
+                    if !warning {
+                        ui.label(RichText::new(a).font(font_regular(11.5)).color(p.text_dim));
+                        ui.add_space(6.0);
+                        continue;
+                    }
+                    callout_frame(p, Tone::Warning).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new(a).font(font_semibold(12.0)).color(p.amber));
+                    });
+                    ui.add_space(6.0);
+                }
                 for w in &cmp.warnings {
                     callout_frame(p, Tone::Warning).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());

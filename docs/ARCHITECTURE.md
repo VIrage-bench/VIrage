@@ -611,7 +611,13 @@ the hashes do not claim to be a signature.
     tooltip.
   - Every metric gets a verdict against A: Welch's t-test at 95 % over the
     runs of both sides (`series::compare_sides`), from 3 valid runs a side and
-    for changes of more than 0.25 %.
+    for changes of more than 0.25 %. Except for the average FPS a difference
+    is "maybe" unless it also holds in Holm's test over all numbers; memory is
+    "maybe" unless every run had a game start of its own.
+  - `series::advice` says above the table when one side has too few runs for
+    the other (and how many it needs), or when 3 runs on a side make it a
+    rough estimate. From 4 a side a fair comparison has no warning; below 12
+    runs in total a plain note says that small differences may not show up.
   - The comparison has a "Game settings" row: each side's own verdict and,
     for every side, `settings::compare` against A over the valid measured
     runs of both sides. A side without such a run is `SETTINGS UNKNOWN`,
