@@ -186,7 +186,7 @@ impl Default for RunSettings {
         Self {
             route: format!(r"routes\{}", SHIPPED_ROUTES[0].0),
             preset: Preset::Custom,
-            measured_runs: 3,
+            measured_runs: virage_model::series::RECOMMENDED_RUNS as u32,
             prewarm_first: true,
             between_runs_pause_s: 5.0,
             overlay: OverlayMode::BetweenRuns,
