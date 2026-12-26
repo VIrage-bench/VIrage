@@ -34,18 +34,22 @@ you unpack it.
 | Put the DLL, INI and tracks in place | Launcher | The DLL folder must hold `VIrage.ini`, `routes/` and `tracks/`, next to the DLL |
 | Turn the player's other mods off | Launcher | Only the VIrage DLL loads during a benchmark. Other mods change what is measured |
 | Start the game with the DLL and the settings below | Launcher | Environment variables of the game process |
-| Fly the track, measure, check each run, write the files, end the game | DLL | `auto_start` + `exit_after_run` |
+| Fly the track, measure, check each run, write the files, end the game | DLL | `VIRAGE_AUTO` + `VIRAGE_EXIT` |
 | Read the exit code and the files | Launcher | See [Results](#results) |
 | Show the result | Launcher | `report.html`, and the numbers of `series_summary.json` |
 
 ## Start a run
 
-Set these in the game's environment. They override `VIrage.ini`:
+Set these in the game's environment. They override `VIrage.ini`. The first two
+are required: without them the headless DLL stays on standby and changes nothing
+in the game, whatever `VIrage.ini` says. So it may stay in the player's mods
+folder, and a normal launch is never a benchmark (since 1.0.1; the 1.0.0 DLL
+starts a run on every launch):
 
 | Variable | Value | Why |
 | --- | --- | --- |
-| `VIRAGE_AUTO` | `1` | Start the series without a key press |
-| `VIRAGE_EXIT` | `1` | End the game when the series is done, with an exit code (below) |
+| `VIRAGE_AUTO` | `1`, required | Start the series |
+| `VIRAGE_EXIT` | `1`, required | End the game when the series is done, with an exit code (below). Without it there is no direct boot, and the player's own save would be used |
 | `VIRAGE_ROUTE` | `tracks/virage-reference.toml`, `routes/city_60s.flight`, … | What to fly. **Relative to the DLL folder, without `..`.** An absolute path is ignored with a warning, and the DLL then flies `city_60s` |
 | `VIRAGE_SERIES_DIR` | The run folder (absolute, local drive) | The DLL writes the series there instead of `VIrage\results\…` next to it |
 | `VIRAGE_RUNS` | `0` to `100` | Measured runs; `0` runs prewarming only (optional; INI default otherwise) |

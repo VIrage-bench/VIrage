@@ -654,8 +654,10 @@ mod tests {
         let mut w = Vec::new();
         let c = Config::parse(SHIPPED_HEADLESS_INI, &mut w);
         assert!(w.is_empty(), "{w:?}");
+        // Off here: the headless build only starts when VIRAGE_AUTO=1 asks
+        // for it (#159).
         let expected = Config {
-            auto_start: true,
+            auto_start: false,
             exit_after_run: true,
             overlay: OverlayMode::Off,
             beep: false,
