@@ -297,15 +297,26 @@ fn project_passes(d: &Value) -> Value {
     let Some(list) = d.get("passes").and_then(Value::as_array) else {
         return json!([]);
     };
+    // Subtract in integers before exposing seconds to JS. The absolute QPC
+    // stamps may exceed Number.MAX_SAFE_INTEGER; frame times use six decimals.
+    let origin = d
+        .pointer("/run/capture_start_qpc_ns")
+        .and_then(Value::as_u64);
     let projected: Vec<Value> = list
         .iter()
         .filter_map(|p| {
             let obj = p.as_object()?;
+            let offset = |key: &str| {
+                let ns = obj.get(key)?.as_u64()?.checked_sub(origin?)?;
+                Some(round(ns as f64 / 1e9, 6))
+            };
             let num = |k: &str| obj.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
             Some(json!({
                 "index": obj.get("index").and_then(Value::as_u64),
                 "name": obj.get("name").and_then(Value::as_str),
                 "frames": obj.get("frames").and_then(Value::as_u64),
+                "start_s": offset("capture_start_qpc_ns"),
+                "end_s": offset("capture_end_qpc_ns"),
                 "duration_s": num("duration_s"),
                 "avg_fps": num("avg_fps"),
                 "low_1pct_avg_fps": num("low_1pct_avg_fps"),
@@ -1076,6 +1087,27 @@ mod tests {
             assert!(!TEMPLATE.contains(sink), "{sink}");
         }
         assert!(TEMPLATE.contains("textContent"));
+    }
+
+    #[test]
+    fn html_pass_times_use_the_frame_clock_and_leave_gaps_alone() {
+        let start = 10_000_000_000_000_001u64;
+        let doc = json!({
+            "run": { "capture_start_qpc_ns": start },
+            "passes": [
+                { "capture_start_qpc_ns": start, "capture_end_qpc_ns": start + 1_200_000_000 },
+                { "capture_start_qpc_ns": start + 2_000_000_000, "capture_end_qpc_ns": start + 3_000_123_456 },
+                { "capture_start_qpc_ns": start - 1, "capture_end_qpc_ns": "unknown" }
+            ]
+        });
+        let p = project_passes(&doc);
+        assert_eq!(p[0]["start_s"], json!(0.0));
+        assert_eq!(p[0]["end_s"], json!(1.2));
+        assert_eq!(p[1]["start_s"], json!(2.0));
+        assert_eq!(p[1]["end_s"], json!(3.000123));
+        assert!(p[2]["start_s"].is_null() && p[2]["end_s"].is_null());
+        let missing = project_passes(&json!({ "passes": doc["passes"] }));
+        assert!(missing[0]["start_s"].is_null() && missing[0]["end_s"].is_null());
     }
 
     #[test]

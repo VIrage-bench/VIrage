@@ -262,14 +262,16 @@ dl.defs { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; 
 dl.defs dt { font-weight: 650; font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--accent); }
 dl.defs dd { margin: 0; color: var(--text-secondary); font-size: 13px; }
 .tip {
-  position: fixed; z-index: 20; pointer-events: none; min-width: 190px; max-width: 420px;
+  position: fixed; z-index: 20; pointer-events: none; width: max-content; max-width: min(420px, 100vw - 16px);
+  overflow-wrap: anywhere;
   background: var(--header); color: var(--text-primary); border: 1px solid var(--border-strong);
   border-radius: 6px; padding: 8px 11px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36); font-size: 12px;
 }
 .tip .head { color: var(--text-dim); margin-bottom: 5px; font-family: ui-monospace, Consolas, monospace; }
-.tip .row { display: flex; align-items: baseline; gap: 8px; }
+.tip .row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.tip .row + .row { margin-top: 6px; }
 .tip .row strong { font-size: 13px; font-variant-numeric: tabular-nums; }
-.tip .row .extra { color: var(--text-secondary); }
+.tip .row .extra { color: var(--text-secondary); flex-basis: 100%; padding-left: 24px; }
 footer {
   margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border);
   color: var(--text-dim); font-size: 12px;
@@ -280,7 +282,9 @@ footer .about { flex: 1 1 420px; }
 footer .mark { margin-left: auto; white-space: nowrap; }
 footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 18px; }
 .export { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
-.graphic { margin: 0; }
+.graphic { position: relative; margin: 0; }
+#graphic-hover { position: absolute; inset: 1px; pointer-events: none; }
+#graphic-hover .chart { position: absolute; pointer-events: auto; }
 .graphic svg { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; }
 [hidden] { display: none !important; }
 @media (max-width: 720px) {
@@ -337,8 +341,8 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
         <button type="button" id="export-svg">Download SVG</button>
       </div>
     </div>
-    <p class="hint">One shareable datasheet matching the current theme: frame times of the selected runs, headline metrics per side, and the verification line.</p>
-    <figure class="graphic"><svg id="bf-graphic" role="img" aria-label="Comparison graphic"></svg></figure>
+    <p class="hint">One shareable datasheet matching the current theme: frame times of the selected runs, headline metrics per side, and the verification line. Hover over the plot or focus it and use the arrow keys to inspect frames. The cursor stays out of downloads.</p>
+    <figure class="graphic"><svg id="bf-graphic" role="img" aria-label="Comparison graphic"></svg><div id="graphic-hover"></div></figure>
   </section>
   <div id="simple-cta" class="simple-cta">
     <span>Need frame-time timelines, percentile curves, VRAM/RAM graphs, worst spikes, multi-pass or collector details?</span>
@@ -545,10 +549,12 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
   function Chart(host, opts) {
     this.o = opts;
     this.wrap = el('div', { class: 'chart' });
-    this.wrap.style.height = opts.height + 'px';
-    this.base = el('canvas');
+    if (opts.preview) Object.assign(this.wrap.style, opts.preview);
+    else this.wrap.style.height = opts.height + 'px';
+    this.base = opts.preview ? null : el('canvas');
     this.over = el('canvas', { tabindex: 0, role: 'img', 'aria-label': opts.label || 'chart' });
-    this.wrap.append(this.base, this.over);
+    if (this.base) this.wrap.append(this.base);
+    this.wrap.append(this.over);
     host.append(this.wrap);
     this.series = opts.series || [];
     this.markers = opts.markers || [];
@@ -573,14 +579,15 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     this.draw();
   }
   Chart.prototype.layout = function () {
-    const w = Math.max(200, this.wrap.clientWidth), h = this.o.height;
+    const box = this.wrap.getBoundingClientRect();
+    const w = this.o.preview ? box.width : Math.max(200, box.width), h = box.height;
     const dpr = window.devicePixelRatio || 1;
-    for (const c of [this.base, this.over]) {
+    for (const c of this.wrap.children) {
       c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
       c.style.width = w + 'px'; c.style.height = h + 'px';
     }
     this.w = w; this.h = h; this.dpr = dpr;
-    this.pad = { l: 58, r: this.o.endLabels ? 86 : 18, t: 12, b: 30 };
+    this.pad = this.o.preview ? { l: 0, r: 0, t: 0, b: 0 } : { l: 58, r: this.o.endLabels ? 86 : 18, t: 12, b: 30 };
     this.pw = w - this.pad.l - this.pad.r;
     this.ph = h - this.pad.t - this.pad.b;
   };
@@ -597,6 +604,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     if (!(this.xDom[1] > this.xDom[0])) this.xDom = [this.xDom[0], this.xDom[0] + 1];
     if (!(this.yDom[1] > this.yDom[0])) this.yDom = [this.yDom[0], this.yDom[0] + 1];
     this.layout();
+    if (!this.base) { this.drawOver(); return; }
     const g = this.ctx(this.base), p = this.pad;
     const font = '12px "Segoe UI", system-ui, -apple-system, sans-serif';
     g.font = font;
@@ -683,6 +691,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     g.stroke();
   };
   Chart.prototype.snap = function (x) {
+    if (this.o.frameTimes) return x;
     const s = this.series.find(function (q) { return q.xs.length; });
     if (!s) return x;
     return s.xs[nearest(s.xs, x)];
@@ -700,7 +709,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     g.strokeStyle = cssVar('--text-secondary'); g.lineWidth = 1;
     g.beginPath(); g.moveTo(x, p.t); g.lineTo(x, p.t + this.ph); g.stroke();
     for (const s of this.series) {
-      if (!s.xs.length) continue;
+      if (!s.xs.length || (this.o.frameTimes && this.cursor > s.xs[s.xs.length - 1])) continue;
       const i = nearest(s.xs, this.cursor);
       if (s.ys[i] === null) continue;
       const y = Math.max(p.t, Math.min(p.t + this.ph, this.Y(s.ys[i])));
@@ -709,11 +718,28 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
       g.lineWidth = 2; g.strokeStyle = cssVar('--surface-1'); g.stroke();
     }
   };
+  // A narrow spike may share a pixel column with several ordinary frames.
+  // Snap to the closest point under the pointer, using the original samples,
+  // not the thinned drawing. Search only the six-pixel neighbourhood.
+  Chart.prototype.frameAt = function (px, py) {
+    const left = Math.max(this.xDom[0], this.invX(px - 6));
+    const right = Math.min(this.xDom[1], this.invX(px + 6));
+    let x = this.invX(px), best = 36;
+    for (const s of this.series) {
+      for (let i = lowerBound(s.xs, left); i < s.xs.length && s.xs[i] <= right; i++) {
+        const dx = this.X(s.xs[i]) - px, dy = Math.max(this.pad.t, this.Y(s.ys[i])) - py;
+        const d = dx * dx + dy * dy;
+        if (d <= best) { best = d; x = s.xs[i]; }
+      }
+    }
+    return x;
+  };
   Chart.prototype.localX = function (e) { return e.clientX - this.over.getBoundingClientRect().left; };
   Chart.prototype.onMove = function (e) {
     const px = Math.max(this.pad.l, Math.min(this.pad.l + this.pw, this.localX(e)));
     if (this.brush) { this.brush.b = px; this.drawOver(); return; }
-    this.cursor = this.invX(px);
+    this.cursor = this.o.frameTimes
+      ? this.frameAt(px, e.clientY - this.over.getBoundingClientRect().top) : this.invX(px);
     this.drawOver();
     const t = this.o.tip ? this.o.tip(this.cursor) : null;
     if (t) showTip(t.head, t.rows, e.clientX, e.clientY); else hideTip();
@@ -1170,19 +1196,33 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     return niceCeil(mx * 1.08);
   }
   const FPS_REFS = [{ y: 1000 / 60, label: '60 fps' }, { y: 1000 / 30, label: '30 fps' }];
+  function passLabel(r, t) {
+    if (!r.passes.length) return r.route;
+    // Native frames are stamped at their end: (start, end]. Do not assign
+    // a gap between passes to either of its neighbours.
+    const p = r.passes.find(function (p) { return p.start_s !== null && t > p.start_s && t <= p.end_s; });
+    if (!p) return 'pass n/a';
+    return 'pass ' + (p.name || (p.index === null ? '?' : p.index)) + ' · ' + (t - p.start_s).toFixed(3) + ' s in pass';
+  }
   function frameTip(list) {
     return function (x) {
       const rows = [];
-      let head = null;
       for (const q of list) {
-        const r = q.r, i = nearest(r.t, x);
-        if (head === null) head = 't = ' + r.t[i].toFixed(3) + ' s';
+        const r = q.r, name = sideName(q.g);
+        if (x > r.dur) {
+          rows.push({ color: color(q.g), name: name, value: 'ended', extra: 'at ' + r.dur.toFixed(3) + ' s' });
+          continue;
+        }
+        const i = nearest(r.t, x), t = r.t[i], ms = r.dt[i];
+        const spike = r.spikes.find(function (s) { return s.frame_idx === i; });
+        const flag = spike ? ' · spike #' + spike.rank : ms > HITCH_MS[0] ? ' · hitch' : '';
         rows.push({
-          color: color(q.g), value: r.dt[i].toFixed(2) + ' ms', name: sideName(q.g),
-          extra: (1000 / r.dt[i]).toFixed(1) + ' fps · frame ' + i + ' · (' + r.x[i].toFixed(1) + ', ' + r.y[i].toFixed(1) + ', ' + r.z[i].toFixed(1) + ')' + (r.streaming[i] ? ' · streaming' : '')
+          color: color(q.g), value: ms.toFixed(2) + ' ms', name: name,
+          extra: fmt(1000 / ms, 1) + ' fps · ' + t.toFixed(3) + ' s · ' + passLabel(r, t) + flag
+            + ' · frame ' + i + ' · (' + r.x[i].toFixed(1) + ', ' + r.y[i].toFixed(1) + ', ' + r.z[i].toFixed(1) + ')' + (r.streaming[i] ? ' · streaming' : '')
         });
       }
-      return head === null ? null : { head: head, rows: rows };
+      return { head: 't = ' + x.toFixed(3) + ' s', rows: rows };
     };
   }
   function spikeMarkers(q) {
@@ -1207,7 +1247,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     const series = list.map(function (q) { return { xs: q.r.t, ys: q.r.dt, color: color(q.g), name: sideName(q.g), short: short(q.g), dom: dom }; });
     const ytop = yTop(series);
     const commonOpts = {
-      xDom: dom, yDom: [0, ytop], refs: FPS_REFS, thin: true,
+      xDom: dom, yDom: [0, ytop], refs: FPS_REFS, thin: true, frameTimes: true,
       xFmt: function (v) { return v.toFixed(decimals(niceStep(dom[1] - dom[0], 8))) + ' s'; },
       onZoom: function (d) { STATE.xDom = clampDom(d, tmax); renderFrameTimes(); renderGraphic(); },
       onReset: function () { STATE.xDom = null; renderFrameTimes(); renderGraphic(); }
@@ -1592,6 +1632,10 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     const ends = series.length > 1 && series.length <= 4;
     const pl = left + 52, pr = left + width - (ends ? 34 : 8), pt = top + 8, pb = top + height - 28;
     const pw = pr - pl, ph = pb - pt;
+    // The overlay uses the very same plot rectangle, selection and zoom.
+    // It isn't part of the drawing commands replayed for PNG and SVG.
+    p.plot = { left: pl, top: pt, width: pw, height: ph, series: series,
+      xDom: dom, yDom: [0, ytop], frameTimes: true, tip: frameTip(list), label: 'Inspect frame times' };
     const X = function (x) { return pl + (x - dom[0]) / (dom[1] - dom[0]) * pw; };
     const Y = function (v) { return pt + (1 - v / ytop) * ph; };
     const ys = ticks(0, ytop, Math.max(3, Math.floor(ph / 45)));
@@ -1751,6 +1795,15 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     rec.ops.unshift(['rect', [0, 0, GW, h, cssVar('--surface-1')]]);
     GRAPHIC_REC = { rec: rec, h: h };
     rec.replay(new SvgPainter(GRAPHIC, GW, h, graphicTitle()));
+    const host = document.getElementById('graphic-hover');
+    host.replaceChildren();
+    hideTip();
+    charts = charts.filter(function (c) { return c.wrap.isConnected; });
+    const plot = rec.plot;
+    if (!plot) return;
+    plot.preview = { left: 100 * plot.left / GW + '%', top: 100 * plot.top / h + '%',
+      width: 100 * plot.width / GW + '%', height: 100 * plot.height / h + '%' };
+    charts.push(new Chart(host, plot));
   }
   function fileStem() {
     const slug = function (s) { return String(s).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 40).replace(/^[._-]+|[._-]+$/g, '') || 'side'; };
