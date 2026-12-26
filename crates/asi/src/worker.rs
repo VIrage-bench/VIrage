@@ -5,7 +5,9 @@
 //! patient image search, build verification, hooks. Then either the
 //! interactive loop (hotkey starts a series, again cancels) or the harness
 //! (`auto_start` / `VIRAGE_AUTO=1`: wait for a live world, fly the
-//! series, optionally exit with a status code).
+//! series, optionally exit with a status code). The headless build only flies
+//! when the program that starts the game asks for it, else it stays on
+//! standby ([`standby_reason`]).
 //!
 //! Every run is written as `prewarm.*` / `run_NN.*` (CSV first, parsed back,
 //! then JSON + TXT computed from exactly those rows), a series ends with
@@ -1201,19 +1203,54 @@ fn exit_process(code: u32) -> ! {
     }
 }
 
+/// Build without hotkey and overlay.
+const HEADLESS: bool = cfg!(not(feature = "interactive"));
+
+/// INI plus environment. The headless build takes `auto_start` from the
+/// environment only (#159): its DLL may stay in a port's mods folder, and
+/// whatever the INI says, a normal launch of the game is not a benchmark.
+fn with_environment(
+    mut config: Config,
+    headless: bool,
+    get: impl Fn(&str) -> Option<String>,
+    warnings: &mut Vec<String>,
+) -> Config {
+    if headless {
+        config.auto_start = false;
+    }
+    config.apply_env(get, warnings);
+    config
+}
+
+/// Why a headless session does nothing at all: no hook, no patch, no flight.
+/// `None` when it flies, and always in the interactive build.
+///
+/// Without `exit_after_run` there is no direct boot: the game would load the
+/// player's own save, run the story during the flight and may autosave (#159).
+fn standby_reason(config: &Config, headless: bool) -> Option<&'static str> {
+    if !headless || boot::unattended(config) {
+        return None;
+    }
+    Some(if config.auto_start {
+        "VIRAGE_AUTO=1 also needs VIRAGE_EXIT=1 (exit_after_run): without it the player's own save would be used"
+    } else {
+        "no benchmark was asked for (VIRAGE_AUTO=1 is not set)"
+    })
+}
+
+/// [`standby_reason`] of this session.
+pub(crate) fn standby() -> Option<&'static str> {
+    standby_reason(&session_config().0, HEADLESS)
+}
+
 /// The mapped callback can beat the worker. Both must see the same effective
 /// session even if the ini or environment changes during title mapping.
 pub(crate) fn session_config() -> &'static (Config, Vec<String>) {
     static SESSION: std::sync::OnceLock<(Config, Vec<String>)> = std::sync::OnceLock::new();
     SESSION.get_or_init(|| {
         let mut warnings = Vec::new();
-        let mut config = load_config(&Paths::detect().ini, &mut warnings);
-        config.apply_env(|k| std::env::var(k).ok(), &mut warnings);
-        #[cfg(not(feature = "interactive"))]
-        if !config.auto_start {
-            warnings.push("headless build: auto_start enabled automatically".into());
-            config.auto_start = true;
-        }
+        let config = load_config(&Paths::detect().ini, &mut warnings);
+        let config = with_environment(config, HEADLESS, |k| std::env::var(k).ok(), &mut warnings);
         if boot::unattended(&config)
             && let Err(e) = boot::register(&boot::DirectBoot)
         {
@@ -1259,6 +1296,11 @@ pub fn run() {
     let (config, warnings) = session_config().clone();
     for w in &warnings {
         warn!("{w}");
+    }
+    if let Some(why) = standby() {
+        info!("standby: {why}; the game runs as if VIrage was not there");
+        log::flush();
+        return;
     }
     // The overlay comes up before the setup, so it can show a failed setup
     // too. It stays hidden until there is something to show.
@@ -2479,6 +2521,82 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
                 snapshots: Some(snapshots),
             },
         }));
+    }
+}
+
+#[cfg(test)]
+mod standby_tests {
+    use super::*;
+
+    /// The effective settings of a session: `ini`, then the environment `env`.
+    fn session(ini: &str, headless: bool, env: &[(&str, &str)]) -> Config {
+        let mut warnings = Vec::new();
+        let ini = Config::parse(ini, &mut warnings);
+        let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned());
+        with_environment(ini, headless, get, &mut warnings)
+    }
+
+    /// The INI of the headless zip, the one of 1.0.0 and the one VIrage-App
+    /// installs (both switches off).
+    fn installed_inis() -> [String; 3] {
+        let app = Config { auto_start: false, exit_after_run: false, ..Config::default() };
+        [
+            include_str!("../../../VIrage.headless.ini").to_owned(),
+            "[VIrage]\nauto_start = true\nexit_after_run = true\n".to_owned(),
+            app.to_ini(),
+        ]
+    }
+
+    #[test]
+    fn a_headless_dll_left_in_mods_never_starts_on_a_normal_launch() {
+        for ini in installed_inis() {
+            for env in [&[][..], &[("VIRAGE_AUTO", "0")], &[("VIRAGE_EXIT", "1")], &[("VIRAGE_AUTO", " ")]] {
+                let c = session(&ini, true, env);
+                assert!(!c.auto_start && !boot::unattended(&c), "{env:?}");
+                assert!(standby_reason(&c, true).is_some_and(|why| why.contains("no benchmark was asked for")), "{env:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_headless_run_that_was_asked_for_flies_with_direct_boot() {
+        for ini in installed_inis() {
+            // What VIrage-App, virage.exe and the launcher example set, and the
+            // same with the names of 0.7.
+            for env in [
+                [("VIRAGE_AUTO", "1"), ("VIRAGE_EXIT", "1")],
+                [("BENCHFLIGHT_AUTO", "1"), ("BENCHFLIGHT_EXIT", "1")],
+            ] {
+                let c = session(&ini, true, &env);
+                assert!(boot::unattended(&c), "{env:?}");
+                assert_eq!(standby_reason(&c, true), None, "{env:?}");
+            }
+        }
+        // The headless zip's own ini already ends the game.
+        let c = session(&installed_inis()[0], true, &[("VIRAGE_AUTO", "1")]);
+        assert_eq!(standby_reason(&c, true), None);
+    }
+
+    #[test]
+    fn a_headless_run_without_direct_boot_is_refused() {
+        let [zip, _, app] = installed_inis();
+        for (ini, env) in [
+            (&app, &[("VIRAGE_AUTO", "1")][..]),
+            (&zip, &[("VIRAGE_AUTO", "1"), ("VIRAGE_EXIT", "0")]),
+        ] {
+            let c = session(ini, true, env);
+            assert!(!boot::unattended(&c));
+            assert!(standby_reason(&c, true).is_some_and(|why| why.contains("VIRAGE_EXIT=1")), "{env:?}");
+        }
+    }
+
+    #[test]
+    fn the_interactive_build_keeps_its_ini_switch_and_never_stands_by() {
+        for (ini, auto) in [("auto_start = true", true), ("auto_start = false", false)] {
+            let c = session(ini, false, &[]);
+            assert_eq!(c.auto_start, auto);
+            assert_eq!(standby_reason(&c, false), None);
+        }
     }
 }
 

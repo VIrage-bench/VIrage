@@ -257,6 +257,12 @@ game process (`first_flight_in_process`); the series summary lists such
 measured runs as `cold_start_runs`, with a warning, because the title's
 caches started cold.
 
+The headless build takes `auto_start` from the environment only. Without
+`VIRAGE_AUTO=1`, or without `exit_after_run`, it is on standby: the worker logs
+the reason and ends, no hook or patch stays in the title, and a port's mapped
+callback returns 0 at once. A DLL left in a mods folder thus never starts a
+benchmark, and never flies in the player's own save (#159).
+
 In harness mode (`auto_start`, `VIRAGE_AUTO=1`) the series starts once
 the world has been live for `auto_start_delay_s`. The wait for a live world
 has no limit of its own: the outer harness's timeout ends a session whose

@@ -337,6 +337,10 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
                 },
                 |base| PORT_BASE_HINT.store(base, Ordering::Release),
                 |base| {
+                    // Nothing to prepare: the port goes on with its launch.
+                    if worker::standby().is_some() {
+                        return boot::CallbackStatus::Ready;
+                    }
                     let (config, _) = worker::session_config();
                     match boot::claim_from_callback(base) {
                         boot::PrepareOutcome::Ready(_) => {

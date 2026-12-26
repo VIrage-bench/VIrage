@@ -18,7 +18,7 @@ You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works th
 ### 1. Download
 1. Open the [Releases page](https://github.com/VIrage-bench/VIrage/releases).
 2. Download the bundle that includes **`VIrage-App.exe` and `mods\VIrage.asi`** so one-click install works in Step 4:
-   - **`virage-v<version>-headless-win-x64.zip`** — ready-to-use automated bundle (`VIrage-App.exe`, `mods\VIrage.asi`, `mods\VIrage.ini`, and `mods\routes\`; starts automatically and exits after the run, without F6 or the live overlay).
+   - **`virage-v<version>-headless-win-x64.zip`** — ready-to-use automated bundle (`VIrage-App.exe`, `mods\VIrage.asi`, `mods\VIrage.ini`, and `mods\routes\`; runs a benchmark when you start it from the app and closes the game after the run, without F6 or the live overlay).
    - *(The interactive **F6 + live overlay** `VIrage.asi` is not part of the v1.0.0 downloads; it is planned for v1.0.1, see [#145](https://github.com/VIrage-bench/VIrage/issues/145). Until then you can build `dist\VIrage-<version>\` yourself with `tools\package.ps1`, see [Building from Source](#building-from-source). If you instead want the command-line multi-zone track runner `virage.exe`, grab `virage-v<version>-win-x64.zip` — see [docs/usage.md](docs/usage.md).)*
 
 ### 2. Unpack (and where to put it)
@@ -60,7 +60,15 @@ Don't touch mouse or keyboard while the flight is running:
 <summary><strong>Manual install / uninstall (without opening the Companion App)</strong></summary>
 
 1. Open the extracted ZIP's `mods\` folder and copy `VIrage.asi`, `VIrage.ini`, and the `routes\` folder into your port's `mods\` folder.
-2. Start the game. The benchmark starts by itself about 10 seconds after the world is live, and the game closes when the results are written. *(With an interactive build you made yourself: load into the world on foot and press **F6**.)*
+2. Start the benchmark with a `.bat` file next to your port's `.exe`:
+
+   ```bat
+   set VIRAGE_AUTO=1
+   set VIRAGE_EXIT=1
+   start "" "YourPort.exe"
+   ```
+
+   It starts about 10 seconds after the world is live, and the game closes when the results are written. When you start the game normally, the mod does nothing. *(With an interactive build you made yourself: load into the world on foot and press **F6**.)*
 3. Results are saved in `mods\VIrage\results\<timestamp>_<route>\` — double-click `report.html` inside that folder.
 4. To uninstall manually, delete `VIrage.asi`, `VIrage.ini`, `routes\`, and `VIrage\` from your port's `mods\` folder.
 
@@ -196,12 +204,12 @@ VIrage-App resolve-track <track.toml> [--json]
 - **Runner CLI exit codes:** `0` = pass / report written, `1` = verification or check failed, `2` = CLI usage error, `3` = runtime/I/O/counter error.
 
 #### Automated harness mode & environment variables
-For CI, benchmark labs, and launchers (especially with the **Headless package** `virage-v<version>-headless-win-x64.zip`, which drops all UI/GDI/User32 imports and ships `VIrage.headless.ini` with `auto_start = true` and `exit_after_run = true`), INI keys can be overridden via environment variables:
+For CI, benchmark labs, and launchers (especially with the **Headless package** `virage-v<version>-headless-win-x64.zip`, which drops all UI/GDI/User32 imports, only runs when `VIRAGE_AUTO=1` is set, and ships `VIrage.headless.ini` with `exit_after_run = true`), INI keys can be overridden via environment variables:
 
 | Variable | INI key / meaning |
 |---|---|
-| `VIRAGE_AUTO=1` | `auto_start = true`: start automatically after `auto_start_delay_s` in a live world |
-| `VIRAGE_EXIT=1` | `exit_after_run = true`: quit the game once the series is written |
+| `VIRAGE_AUTO=1` | `auto_start = true`: start automatically after `auto_start_delay_s` in a live world. **Required by the headless build**, which ignores `auto_start` in the INI and otherwise does nothing |
+| `VIRAGE_EXIT=1` | `exit_after_run = true`: quit the game once the series is written. The headless build refuses to run without it |
 | `VIRAGE_RUNS` | `measured_runs` (1–100; 0 allowed only with `VIRAGE_WARMUP_RUNS=1`) |
 | `VIRAGE_WARMUP_RUNS` | `warmup_runs` (`auto`, 0, or 1) |
 | `VIRAGE_BETWEEN_RUNS_PAUSE_S` | `between_runs_pause_s` (seconds between runs in one process) |

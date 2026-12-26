@@ -41,8 +41,9 @@ checklist to ship **v1.0** (Discussion #33).
   - Headless (`--no-default-features`): zero `user32.dll` and zero `gdi32.dll`
     imports, enforced in PE import verification by `tools\package.ps1 -Headless`
     (output: `dist\virage-v<version>-headless-win-x64\`), shipped with
-    `VIrage.headless.ini` (`auto_start = true`, `exit_after_run = true`,
-    `overlay = off`, `beep = false`, validated by `check-ini` in CI).
+    `VIrage.headless.ini` (`exit_after_run = true`, `overlay = off`,
+    `beep = false`, validated by `check-ini` in CI). It only runs when
+    `VIRAGE_AUTO=1` asks for it and is on standby otherwise (#159).
 - **Unified port entry points & `BootPatcher` extension slot**:
   - `VIrage.asi` exports the named PE entry points `DllMain`,
     `InitializeASI`, `virage_on_title_mapped`, `virage_expect_title_mapped`,

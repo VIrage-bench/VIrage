@@ -22,6 +22,35 @@ another program (an editor open on the repository, an indexer, a sync client)
 has one of its files open. With an older VIrage, pass `--runs` a folder outside
 the repository and outside synced folders.
 
+## A benchmark starts every time I launch the game
+
+**What you see.** You start the game normally, and a flight begins about 10 s
+after the world is live.
+
+**Why.** The headless `VIrage.asi` of 1.0.0 starts a run whenever a port loads
+it. Installed by VIrage-App, it even flies in your own save, with the story and
+the autosave still running.
+
+**Fix.** Install 1.0.1 or later with VIrage-App: the mod then only runs when the
+app, `virage.exe` or a launcher asks for it. With 1.0.0, click **Uninstall Mod**
+in the app after your benchmark, or delete `VIrage.asi` from the port's `mods`
+folder.
+
+## The benchmark does not start, and `VIrage.log` says `standby`
+
+The headless DLL was loaded, but nothing asked it for a run. Start the benchmark
+from VIrage-App or `virage.exe`, or set `VIRAGE_AUTO=1` and `VIRAGE_EXIT=1` in
+the game's environment (see [Launcher contract](launcher.md#start-a-run)).
+
+## LMB hangs when it is started without its launcher
+
+Seen on LMB 0.8.1: `larp.exe` waits until NVIDIA's shader heap size is set, which
+LMB's own launcher does. Set it once, then start the benchmark again:
+
+```powershell
+larp.exe nv-profile --mb 2048 --heap-only
+```
+
 ## The game stays on its title screen
 
 `record.py` sends no key: `virage.dll` keeps the startup screens from being

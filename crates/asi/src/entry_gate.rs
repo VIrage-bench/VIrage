@@ -64,7 +64,7 @@ pub fn installed() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum LoadGate {
-    /// Not tried: interactive session, or module not pinned.
+    /// Not tried: no unattended run asked for, or module not pinned.
     Skipped = 0,
     /// The title was not mapped yet: the worker path applies.
     NotMapped = 1,
@@ -95,12 +95,13 @@ pub fn load_gate() -> LoadGate {
 /// Whether this session may run the direct boot, read from the environment
 /// only (no ini under the loader lock). The gate is harmless when the ini
 /// then disables it: `on_entry` only restores the entry.
+///
+/// The headless build may have `exit_after_run` from its ini, so there the
+/// request to start is enough.
 fn unattended_hint() -> bool {
-    if cfg!(not(feature = "interactive")) {
-        return true;
-    }
     let set = |a: &str, b: &str| flag_on(std::env::var_os(a), std::env::var_os(b));
-    set("VIRAGE_AUTO", "BENCHFLIGHT_AUTO") && set("VIRAGE_EXIT", "BENCHFLIGHT_EXIT")
+    set("VIRAGE_AUTO", "BENCHFLIGHT_AUTO")
+        && (cfg!(not(feature = "interactive")) || set("VIRAGE_EXIT", "BENCHFLIGHT_EXIT"))
 }
 
 /// A boolean switch: the VIRAGE_* value wins over the legacy BENCHFLIGHT_*
