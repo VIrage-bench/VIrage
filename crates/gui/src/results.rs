@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use virage_model::{folder, settings, verify};
+use virage_model::{folder, series, settings, verify};
 use serde_json::Value;
 
 use crate::{ReportArgs, VerifyArgs, build_report, name_of, now_utc, verify_folder};
@@ -53,6 +53,9 @@ pub struct ComparisonPreview {
     pub differences: Vec<SettingDiffRow>,
     pub unknown: Vec<String>,
     pub warnings: Vec<String>,
+    /// Whether the number of runs is fair and enough ([`series::advice`]);
+    /// true for a warning, false for a plain note.
+    pub advice: Vec<(bool, String)>,
 }
 
 /// Result of generating `report.html` from checked folders.
@@ -337,6 +340,17 @@ pub fn compare_selected_settings(rows: &[SeriesRow]) -> Option<ComparisonPreview
         ));
     }
 
+    // The first side is A, as in the report.
+    let summaries: Vec<Value> = checked.iter().map(|r| series::series_summary(&r.valid_docs, 0, Vec::new())).collect();
+    let advice = checked.iter().zip(&summaries).skip(1).filter_map(|(row, sum)| {
+        if checked[0].valid_docs.is_empty() || row.valid_docs.is_empty() {
+            return None; // already in `unknown`; no document names its route
+        }
+        let cmp = series::compare_sides(&summaries[0], sum, (&checked[0].name, &row.name));
+        cmp["advice"]["text"].as_str().map(|t| (cmp["advice"]["kind"] != "small_changes", t.to_owned()))
+    });
+    let advice = advice.collect();
+
     let cmp = settings::compare(&pairs);
     let mut unknown: Vec<String> = cmp["unknown"]
         .as_array()
@@ -379,6 +393,7 @@ pub fn compare_selected_settings(rows: &[SeriesRow]) -> Option<ComparisonPreview
         differences,
         unknown,
         warnings,
+        advice,
     })
 }
 
@@ -448,11 +463,15 @@ mod tests {
         rows[0].story_intro_running = false;
         let cmp = compare_selected_settings(&rows).expect("2 selected rows produce comparison");
         assert!(cmp.warnings.is_empty(), "{:?}", cmp.warnings);
+        assert_eq!(cmp.advice.len(), 1);
+        let first = &rows[0].name;
+        assert!(cmp.advice[0].0 && cmp.advice[0].1.starts_with(&format!("No verdict yet: {first} has 2 runs and ")), "{:?}", cmp.advice);
 
         // A side with zero valid measured docs must force SETTINGS UNKNOWN, not SINGLE RUN.
         let mut empty_side = rows[1].clone();
         empty_side.valid_docs.clear();
         let cmp_unknown = compare_selected_settings(&[rows[0].clone(), empty_side]).unwrap();
+        assert!(cmp_unknown.advice.is_empty());
         assert_eq!(cmp_unknown.verdict, settings::UNKNOWN);
         assert!(cmp_unknown.unknown.iter().any(|u| u.contains("no valid measured runs")));
 

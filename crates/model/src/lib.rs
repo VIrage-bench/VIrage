@@ -29,6 +29,7 @@ pub mod stats;
 pub mod track;
 pub mod track_engine;
 pub mod verify;
+mod welch;
 
 #[cfg(test)]
 mod regression_tests;
