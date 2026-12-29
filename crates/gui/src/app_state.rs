@@ -54,23 +54,6 @@ impl RunMode {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::SameSession => "Same session (one game process)",
-            Self::RestartAfterPrewarm => "Restart after prewarm (warm cache, fresh process)",
-            Self::FreshProcessPerRun => "Fresh process per run (isolated per run)",
-        }
-    }
-
-    #[cfg(any(windows, test))]
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Self::SameSession => "Same session",
-            Self::RestartAfterPrewarm => "Restart post-prewarm",
-            Self::FreshProcessPerRun => "Fresh/run",
-        }
-    }
-
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "same_session" => Some(Self::SameSession),
@@ -486,16 +469,6 @@ impl GuiConfig {
         self.profiles
             .get(self.selected_profile)
             .or_else(|| self.profiles.first())
-    }
-
-    pub fn active_profile_mut(&mut self) -> &mut PortProfile {
-        if self.profiles.is_empty() {
-            self.profiles.push(PortProfile::default());
-            self.selected_profile = 0;
-        } else if self.selected_profile >= self.profiles.len() {
-            self.selected_profile = 0;
-        }
-        &mut self.profiles[self.selected_profile]
     }
 
     /// Resolves the active results root: explicit `results_root` if set,

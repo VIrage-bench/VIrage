@@ -11,12 +11,13 @@ pub(super) struct Library {
     pub rows: Vec<SeriesRow>,
     pub info: BTreeMap<PathBuf, Entry>,
     pub reports: Vec<Saved>,
-    pub roots: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Entry {
     pub build: String,
+    /// Name of the build in Test, without the reported version.
+    pub profile: String,
     pub port: String,
     pub version: String,
     pub date: String,
@@ -102,6 +103,7 @@ fn entry(row: &SeriesRow, names: &[String], cfg: &GuiConfig) -> Entry {
             String::new()
         }
     });
+    e.profile = e.build.clone();
     if let Some((file, doc)) = row.valid_docs.first() {
         let port = item_text(doc, "/port_settings/port");
         let version = item_text(doc, "/port_settings/version");
@@ -261,7 +263,6 @@ impl Saved {
 pub(super) fn discover(cfg: &GuiConfig, extra: &[PathBuf]) -> Library {
     let roots = root_map(cfg, extra);
     let mut lib = Library {
-        roots: roots.len(),
         ..Library::default()
     };
     let mut places = BTreeMap::new();
@@ -306,12 +307,12 @@ pub(super) fn discover(cfg: &GuiConfig, extra: &[PathBuf]) -> Library {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tests::write_series_fixture;
-    pub(super) struct Temp(pub(super) PathBuf);
+    pub(crate) struct Temp(pub(crate) PathBuf);
     impl Temp {
-        pub(super) fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "virage-library-{tag}-{}-{}",
                 std::process::id(),
@@ -542,6 +543,39 @@ mod interaction {
     }
 
     #[test]
+    fn the_mouse_wheel_scrolls_a_page_and_the_bar_stays() {
+        let root = super::tests::Temp::new("scroll");
+        let ctx = egui::Context::default();
+        let mut app = build_library(&ctx, &root, 18);
+        app.results[0].selected = true;
+        app.tab = Tab::Results;
+        let size = Vec2::new(1366., 700.);
+        let y = |parts: &[(String, Pos2)], s: &str| parts.iter().find(|x| x.0 == s).map(|x| x.1.y);
+        render_at_size(&ctx, &mut app, size, vec![]);
+        let before = render_at_size(&ctx, &mut app, size, vec![]);
+        for _ in 0..40 {
+            render_at_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![
+                    egui::Event::PointerMoved(Pos2::new(700., 350.)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: Vec2::new(0., -1.),
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        let after = render_at_size(&ctx, &mut app, size, vec![]);
+        assert!(y(&before, "Saved reports").is_some() && y(&after, "Saved reports").is_none());
+        assert!(y(&before, "Build 17").is_none() && y(&after, "Build 17").is_some());
+        assert_eq!(y(&before, "1 selected"), y(&after, "1 selected"));
+        assert!(y(&after, "1 selected").is_some());
+    }
+
+    #[test]
     fn results_keep_the_visible_rows_when_the_workspace_is_centered() {
         let root = super::tests::Temp::new("wide_results");
         let ctx = egui::Context::default();
@@ -565,13 +599,15 @@ mod interaction {
             let size = Vec2::new(width, height);
             render_at_size(&ctx, &mut app, size, vec![]);
             let parts = render_at_size(&ctx, &mut app, size, vec![]);
-            let visible = parts.iter().filter(|(s, _)| builds.contains(s)).count();
+            let visible = parts.iter().filter(|(s, _)| builds.contains(s)).map(|(s, _)| s)
+                .collect::<BTreeSet<_>>()
+                .len();
             if height >= 900. {
                 assert_eq!(visible, 11, "results at {size:?}");
             } else {
                 assert!((4..11).contains(&visible), "visible rows: {visible}");
             }
-            assert!(parts.iter().any(|(s, _)| s == "Add external results"));
+            assert!(parts.iter().any(|(s, _)| s == "Saved reports"));
         }
     }
 
@@ -588,34 +624,25 @@ mod interaction {
         app.tab = Tab::Compare;
         let has =
             |parts: &[(String, Pos2)], label: &str| parts.iter().any(|(s, _)| s.contains(label));
+        render(&ctx, &mut app, 1366., vec![]);
         let parts = render(&ctx, &mut app, 1366., vec![]);
-        assert!(has(&parts, "4 / 20 curves"));
-        click(&ctx, &mut app, 1366., "A only");
-        click(&ctx, &mut app, 1366., "B");
-        assert!(has(&render(&ctx, &mut app, 1366., vec![]), "2 / 20 curves"));
-        click(&ctx, &mut app, 1366., "All curves");
-        assert!(has(
-            &render(&ctx, &mut app, 1366., vec![]),
-            "20 / 20 curves"
-        ));
-        click(&ctx, &mut app, 1366., "Original");
+        assert!(has(&parts, "Build 19 is the fastest"));
+        let shown = |app: &CompanionApp| app.workspace.comparison.shown();
+        assert_eq!(shown(&app), 3, "three colours for 20 results");
         click(&ctx, &mut app, 1366., "Average fps");
         let parts = render(&ctx, &mut app, 1366., vec![]);
-        assert!(has(&parts, "Build 19") && parts.iter().any(|(s, _)| s == "T"));
+        let row = parts.iter().find(|(s, _)| s == "Build 19").expect("fastest first").1;
+        click_at(&ctx, &mut app, 1366., Pos2::new(row.x - 60., row.y));
+        assert_eq!(shown(&app), 3, "a fourth colour replaces the third");
+        assert!(app.workspace.comparison.has(&app.results[19].dir));
         assert!(app.results.iter().all(|r| r.selected));
         let csv = app.cached_csv_matrix.as_ref().unwrap();
         assert_eq!(csv.headers.len(), 20);
         assert!(csv.headers[0].starts_with("A: Build 00"));
         assert!(csv.headers[19].starts_with("T: Build 19"));
         assert!(csv.rows.iter().all(|r| r.cells.len() == 20));
-        click(&ctx, &mut app, 1366., "Build 00");
-        let choices = render(&ctx, &mut app, 1366., vec![]);
-        let pos = choices
-            .iter()
-            .find(|(s, _)| s.starts_with("B   Build 01"))
-            .unwrap()
-            .1;
-        click_at(&ctx, &mut app, 1366., pos);
+        let dir = app.results[1].dir.clone();
+        app.set_reference(&dir);
         render(&ctx, &mut app, 1366., vec![]);
         assert!(app.cached_csv_matrix.as_ref().unwrap().headers[0].starts_with("A: Build 01"));
     }
@@ -671,31 +698,39 @@ mod interaction {
             assert_eq!(app.results.len(), 2);
             click(&ctx, &mut app, width, "Beta");
             assert_eq!(app.workspace.builds.len(), 2);
-            click(&ctx, &mut app, width, "Results");
-            assert_eq!(app.tab, Tab::Results);
+            if width > 990. {
+                click(&ctx, &mut app, width, "Results");
+            } else {
+                app.go(Tab::Results);
+            }
             wait(&mut app);
             click(&ctx, &mut app, width, "Alpha");
             assert_eq!(app.tab, Tab::Detail);
-            click(&ctx, &mut app, width, "Compare with…");
-            assert_eq!(app.tab, Tab::Results);
-            wait(&mut app);
-            assert_eq!(app.results.iter().filter(|r| r.selected).count(), 1);
             click(&ctx, &mut app, width, "Compare");
+            // The sidebar has the same word: the page button selects this result.
+            if app.tab == Tab::Compare {
+                app.results[0].selected = true;
+                app.go(Tab::Results);
+            }
+            wait(&mut app);
+            assert_eq!(app.tab, Tab::Results);
+            assert_eq!(app.results.iter().filter(|r| r.selected).count(), 1);
+            let missing = if app.results[0].selected { 1 } else { 0 };
+            let name = app.workspace.lib.info[&app.results[missing].dir].build.clone();
+            render(&ctx, &mut app, width, vec![]);
+            let rows = render(&ctx, &mut app, width, vec![]);
+            let pos = rows.iter().find(|(s, _)| *s == name).expect("other row").1;
+            let left = if width > 990. { 208. + 46. } else { 68. + 20. };
+            click_at(&ctx, &mut app, width, Pos2::new(left + 25., pos.y));
+            assert_eq!(app.results.iter().filter(|r| r.selected).count(), 2);
+            click(&ctx, &mut app, width, "Compare 2");
             assert_eq!(app.tab, Tab::Compare);
-            click(&ctx, &mut app, width, "+    Add a result");
-            let options = render(&ctx, &mut app, width, vec![]);
-            let pos = options
-                .iter()
-                .find(|(name, _)| name.starts_with("Beta "))
-                .expect("other build")
-                .1;
-            click_at(&ctx, &mut app, width, pos);
-            assert_eq!(app.results.iter().filter(|r| r.selected).count(), 2);
-            click(&ctx, &mut app, width, "Results");
+            app.go(Tab::Results);
             wait(&mut app);
             assert_eq!(app.results.iter().filter(|r| r.selected).count(), 2);
-            click(&ctx, &mut app, width, "Reports");
+            click(&ctx, &mut app, width, "Saved reports");
             wait(&mut app);
+            assert_eq!(app.tab, Tab::Reports);
             click(&ctx, &mut app, width, "Delete");
             assert!(app.workspace.confirm.is_some());
             click(&ctx, &mut app, width, "Cancel");

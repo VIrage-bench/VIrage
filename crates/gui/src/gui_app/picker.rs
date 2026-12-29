@@ -4,10 +4,11 @@
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use eframe::egui::{self, Align, Layout, RichText, Ui, Vec2};
+use eframe::egui::{self, Align, Layout, Ui, Vec2};
 
 use crate::app_state::{GuiConfig, PortProfile};
-use crate::gui_theme::{Icon, Palette, font_mono, secondary_button};
+use super::kit::{Btn, Kind};
+use crate::gui_theme::Palette;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Field {
@@ -158,23 +159,18 @@ impl PathPicker {
     ) -> bool {
         let mut changed = self.apply(field, value);
         ui.allocate_ui_with_layout(
-            Vec2::new(width, 30.0),
+            Vec2::new(width, 38.0),
             Layout::right_to_left(Align::Center),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let enabled = self.pending.is_none() && self.requested.is_none();
-                if secondary_button(ui, p, "Browse", Some(Icon::Folder), enabled, 30.0) {
+                if Btn::new("Browse", Kind::Raised).enabled(enabled).show(ui, p).clicked() {
                     self.requested = Some(Request {
                         field,
                         original: value.clone(),
                     });
                 }
-                let editor = egui::TextEdit::singleline(value)
-                    .vertical_align(Align::Center)
-                    .hint_text(RichText::new(hint).italics().color(p.text_dim))
-                    .font(font_mono(12.0))
-                    .desired_width(f32::INFINITY);
-                changed |= ui.add_sized([ui.available_width(), 30.0], editor).changed();
+                changed |= super::kit::field(ui, p, value, hint, ui.available_width()).changed();
             },
         );
         changed

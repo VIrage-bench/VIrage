@@ -10,9 +10,8 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Margin, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui,
-    Vec2, Visuals, epaint::Shadow,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Sense,
+    Stroke, TextStyle, Ui, Vec2, Visuals, epaint::Shadow,
 };
 
 /// Font family name registered for Segoe UI Semibold (falls back cleanly to regular).
@@ -28,6 +27,7 @@ static FAMILY_BOLD: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(Arc
 /// derived directly from `assets/brand/virage-wordmark.png` (`#101018` obsidian, `#E0F050`
 /// volt-lime `VI` mark, `#F4F4EE` warm alabaster text).
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // The full colour set stays covered by the contrast test.
 pub struct Palette {
     pub dark: bool,
     pub bg_canvas: Color32,
@@ -76,26 +76,26 @@ impl Palette {
         Self {
             dark: true,
             bg_canvas: Color32::from_rgb(18, 18, 19),
-            bg_surface: Color32::from_rgb(29, 29, 30),
+            bg_surface: Color32::from_rgb(28, 28, 29),
             bg_surface_alt: Color32::from_rgb(38, 38, 40),
             bg_elevated: Color32::from_rgb(48, 48, 50),
             bg_console: Color32::from_rgb(20, 20, 21),
-            border_subtle: Color32::from_rgb(49, 49, 50),
+            border_subtle: Color32::from_rgb(46, 46, 47),
             border_strong: Color32::from_rgb(80, 80, 82),
-            text_primary: Color32::from_rgb(244, 244, 241),
-            text_secondary: Color32::from_rgb(190, 190, 187),
+            text_primary: Color32::from_rgb(243, 243, 239),
+            text_secondary: Color32::from_rgb(184, 184, 180),
             text_dim: Color32::from_rgb(166, 166, 163),
-            accent: Color32::from_rgb(224, 240, 80),
-            accent_fill: Color32::from_rgb(216, 234, 62),
-            accent_fill_hover: Color32::from_rgb(230, 245, 94),
+            accent: Color32::from_rgb(220, 238, 76),
+            accent_fill: Color32::from_rgb(220, 238, 76),
+            accent_fill_hover: Color32::from_rgb(232, 247, 116),
             accent_soft: Color32::from_rgba_unmultiplied(224, 240, 80, 30),
             accent_border: Color32::from_rgba_unmultiplied(224, 240, 80, 118),
-            emerald: Color32::from_rgb(88, 224, 140),
+            emerald: Color32::from_rgb(95, 213, 149),
             emerald_fill: Color32::from_rgb(18, 120, 56),
             emerald_fill_hover: Color32::from_rgb(21, 134, 64),
             emerald_soft: Color32::from_rgba_unmultiplied(34, 197, 94, 34),
             emerald_border: Color32::from_rgba_unmultiplied(88, 224, 140, 125),
-            amber: Color32::from_rgb(246, 196, 69),
+            amber: Color32::from_rgb(242, 189, 75),
             amber_soft: Color32::from_rgba_unmultiplied(245, 158, 11, 36),
             amber_border: Color32::from_rgba_unmultiplied(246, 196, 69, 125),
             rose: Color32::from_rgb(255, 152, 152),
@@ -114,11 +114,11 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            bg_canvas: Color32::from_rgb(234, 234, 231),
-            bg_surface: Color32::from_rgb(250, 250, 249),
+            bg_canvas: Color32::from_rgb(233, 233, 229),
+            bg_surface: Color32::from_rgb(251, 251, 249),
             bg_surface_alt: Color32::from_rgb(239, 239, 237),
             bg_elevated: Color32::from_rgb(229, 229, 226),
-            bg_console: Color32::from_rgb(240, 240, 232),
+            bg_console: Color32::from_rgb(239, 239, 235),
             border_subtle: Color32::from_rgb(216, 216, 206),
             border_strong: Color32::from_rgb(180, 180, 166),
             text_primary: Color32::from_rgb(20, 20, 29),
@@ -152,6 +152,7 @@ impl Palette {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub enum Tone {
     Neutral,
     Accent,
@@ -162,6 +163,7 @@ pub enum Tone {
 }
 
 impl Tone {
+    #[allow(dead_code)]
     pub fn colors(self, p: &Palette) -> (Color32, Color32, Color32) {
         match self {
             Self::Neutral => (p.text_secondary, p.bg_surface_alt, p.border_subtle),
@@ -172,33 +174,6 @@ impl Tone {
             Self::Purple => (p.purple, p.purple_soft, p.purple_border),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum Icon {
-    Sliders,
-    Gauge,
-    Chart,
-    Info,
-    Play,
-    Stop,
-    Refresh,
-    Folder,
-    ShieldCheck,
-    Alert,
-    Sun,
-    Moon,
-    Save,
-    Community,
-    Repo,
-    ExternalLink,
-    Check,
-    Report,
-    Plus,
-    Queue,
-    Trash,
-    ArrowUp,
-    ArrowDown,
 }
 
 pub fn font_regular(size: f32) -> FontId {
@@ -241,7 +216,8 @@ pub fn install_system_fonts(ctx: &egui::Context, system_root: &Path) -> Result<(
         )
     })?;
     let semibold_bytes = read_first(&["seguisb.ttf", "segoeuib.ttf", "arialbd.ttf"]);
-    let bold_bytes = read_first(&["segoeuib.ttf", "seguisb.ttf", "arialbd.ttf"]);
+    // Headings and numbers use Bahnschrift, like the mockup.
+    let bold_bytes = read_first(&["bahnschrift.ttf", "seguisb.ttf", "segoeuib.ttf", "arialbd.ttf"]);
     let mono_bytes = read_first(&["CascadiaMono.ttf", "consola.ttf", "lucon.ttf", "cour.ttf"]);
 
     let mut defs = FontDefinitions::empty();
@@ -270,7 +246,11 @@ pub fn install_system_fonts(ctx: &egui::Context, system_root: &Path) -> Result<(
 
     let bold_key = if let Some(bytes) = bold_bytes {
         defs.font_data
-            .insert("win_bold".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            .insert("win_bold".to_owned(), Arc::new(FontData::from_owned(bytes).tweak(egui::FontTweak {
+                // Bahnschrift sits high in its line box.
+                y_offset_factor: 0.13,
+                ..Default::default()
+            })));
         "win_bold"
     } else {
         semibold_key
@@ -323,7 +303,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
 
     style.text_styles = [
         (TextStyle::Small, font_regular(11.5)),
-        (TextStyle::Body, font_regular(13.5)),
+        (TextStyle::Body, font_regular(13.75)),
         (TextStyle::Button, font_semibold(13.0)),
         (TextStyle::Monospace, font_mono(12.5)),
         (TextStyle::Heading, font_bold(17.5)),
@@ -332,7 +312,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
 
     style.spacing.item_spacing = Vec2::new(10.0, 8.0);
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
-    style.spacing.interact_size = Vec2::new(40.0, 28.0);
+    style.spacing.interact_size = Vec2::new(40.0, 38.0);
     style.spacing.indent = 16.0;
     style.spacing.combo_width = 220.0;
     style.spacing.window_margin = Margin::same(16);
@@ -347,7 +327,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     };
 
     v.panel_fill = p.bg_canvas;
-    v.window_fill = p.bg_surface;
+    v.window_fill = if dark { p.bg_surface_alt } else { Color32::WHITE };
     v.faint_bg_color = if dark {
         Color32::from_rgb(34, 34, 50)
     } else {
@@ -363,9 +343,9 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     v.striped = false;
     v.slider_trailing_fill = true;
 
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(7);
-    v.window_stroke = Stroke::new(1.0_f32, p.border_strong);
+    v.window_corner_radius = CornerRadius::same(20);
+    v.menu_corner_radius = CornerRadius::same(14);
+    v.window_stroke = Stroke::new(1.0_f32, p.border_subtle);
     v.window_shadow = Shadow {
         offset: [0, 8],
         blur: 24,
@@ -382,7 +362,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     v.selection.bg_fill = p.accent_soft;
     v.selection.stroke = Stroke::new(1.0_f32, p.accent);
 
-    let r_ctrl = CornerRadius::same(6);
+    let r_ctrl = CornerRadius::same(10);
 
     v.widgets.noninteractive.bg_fill = p.bg_surface;
     v.widgets.noninteractive.weak_bg_fill = p.bg_surface_alt;
@@ -391,28 +371,28 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     v.widgets.noninteractive.corner_radius = r_ctrl;
 
     v.widgets.inactive.bg_fill = p.bg_surface_alt;
-    v.widgets.inactive.weak_bg_fill = p.bg_surface_alt;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border_subtle);
+    v.widgets.inactive.weak_bg_fill = p.bg_console;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.inactive.corner_radius = r_ctrl;
 
     v.widgets.hovered.bg_fill = p.bg_elevated;
-    v.widgets.hovered.weak_bg_fill = p.bg_elevated;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent_border);
+    v.widgets.hovered.weak_bg_fill = p.bg_console;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.hovered.corner_radius = r_ctrl;
     v.widgets.hovered.expansion = 0.0;
 
-    v.widgets.active.bg_fill = p.accent_soft;
-    v.widgets.active.weak_bg_fill = p.accent_soft;
+    v.widgets.active.bg_fill = p.bg_console;
+    v.widgets.active.weak_bg_fill = p.bg_console;
     v.widgets.active.bg_stroke = Stroke::new(1.5_f32, p.accent);
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.active.corner_radius = r_ctrl;
     v.widgets.active.expansion = 0.0;
 
     v.widgets.open.bg_fill = p.bg_elevated;
-    v.widgets.open.weak_bg_fill = p.bg_elevated;
-    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    v.widgets.open.weak_bg_fill = p.bg_console;
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
     v.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.open.corner_radius = r_ctrl;
 
@@ -499,806 +479,6 @@ fn dist_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     (px - cx).hypot(py - cy)
 }
 
-/// Primary content surface container (flat, quiet 1px hairline).
-pub fn card_frame(p: &Palette) -> Frame {
-    Frame::new()
-        .fill(p.bg_surface)
-        .stroke(Stroke::new(1.0_f32, p.border_subtle))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(16))
-}
-
-/// Slightly recessed inner well for plan steps, tables, or grouped metadata.
-pub fn well_frame(p: &Palette) -> Frame {
-    Frame::new()
-        .fill(p.bg_surface_alt)
-        .stroke(Stroke::new(1.0_f32, p.border_subtle))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(12, 10))
-}
-
-/// Terminal-style dark log console box.
-pub fn console_frame(p: &Palette) -> Frame {
-    Frame::new()
-        .fill(p.bg_console)
-        .stroke(Stroke::new(1.0_f32, p.border_subtle))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(10, 8))
-}
-
-/// Tinted callout/banner frame for safety checks, warnings, and hints.
-pub fn callout_frame(p: &Palette, tone: Tone) -> Frame {
-    let (_, bg, border) = tone.colors(p);
-    Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(12, 9))
-}
-
-/// Clean card section title with right-aligned controls on the top row and the
-/// optional subtitle cleanly full-width underneath (preventing any horizontal
-/// collision between subtitles and right-side pills/buttons on narrow columns).
-pub fn section_header(
-    ui: &mut Ui,
-    p: &Palette,
-    title: &str,
-    subtitle: Option<&str>,
-    right_ui: impl FnOnce(&mut Ui),
-) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(title)
-                    .font(font_bold(15.0))
-                    .color(p.text_primary),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                right_ui(ui);
-            });
-        });
-        if let Some(sub) = subtitle {
-            ui.label(
-                RichText::new(sub)
-                    .font(font_regular(12.0))
-                    .color(p.text_secondary),
-            );
-        }
-    });
-    ui.add_space(6.0);
-}
-
-/// Crisp small uppercase eyebrow label above form groups.
-pub fn eyebrow_label(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.label(
-        RichText::new(text.to_ascii_uppercase())
-            .font(font_semibold(10.5))
-            .color(p.text_dim),
-    );
-}
-
-/// Muted form field label aligned consistently.
-pub fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .font(font_semibold(12.5))
-            .color(p.text_secondary),
-    );
-}
-
-/// Paints a small glowing status dot (outer soft halo + solid core).
-pub fn status_dot(ui: &mut Ui, color: Color32, glow: bool) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-    let c = rect.center();
-    if glow {
-        let halo = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 56);
-        ui.painter().circle_filled(c, 5.0, halo);
-    }
-    ui.painter().circle_filled(c, 3.2, color);
-}
-
-/// Rounded status pill badge with optional leading glowing dot.
-pub fn pill_badge(ui: &mut Ui, p: &Palette, text: &str, tone: Tone, dot: bool) {
-    let (fg, bg, border) = tone.colors(p);
-    Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(20))
-        .inner_margin(Margin::symmetric(9, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                if dot {
-                    status_dot(ui, fg, true);
-                }
-                ui.label(RichText::new(text).font(font_semibold(11.5)).color(fg));
-            });
-        });
-}
-
-/// Paints the official VIrage obsidian badge with the volt-lime road-bend `VI`
-/// mark (`assets/brand/virage-icon.png`).
-pub fn paint_brand_emblem(ui: &mut Ui, size: f32, p: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let painter = ui.painter();
-    let cr = CornerRadius::same((size * 0.20).round().clamp(4.0, 10.0) as u8);
-
-    let bg = Color32::from_rgb(18, 18, 19);
-    let border = if p.dark {
-        Color32::from_rgb(54, 56, 76)
-    } else {
-        Color32::from_rgb(28, 28, 40)
-    };
-    painter.rect_filled(rect, cr, bg);
-    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, border), StrokeKind::Inside);
-
-    let pt = |nx: f32, ny: f32| -> Pos2 {
-        Pos2::new(
-            rect.left() + nx * rect.width(),
-            rect.top() + ny * rect.height(),
-        )
-    };
-    let s = (size / 30.0).max(0.85);
-    let volt = Color32::from_rgb(224, 240, 80);
-
-    // Road-bend `V` polyline: flat lead-in -> diagonal dip -> crisp apex -> diagonal climb
-    let v_stroke = Stroke::new(3.1 * s, volt);
-    let pts = vec![
-        pt(0.16, 0.37),
-        pt(0.35, 0.37),
-        pt(0.50, 0.65),
-        pt(0.65, 0.37),
-    ];
-    painter.add(Shape::line(pts, v_stroke));
-
-    // Vertical `I` bar right beside the `V`
-    let i_bar = Rect::from_min_max(pt(0.73, 0.31), pt(0.84, 0.69));
-    painter.rect_filled(i_bar, CornerRadius::same(1), volt);
-}
-
-/// Paints a crisp geometric vector icon inside `rect`.
-pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
-    let pt = |nx: f32, ny: f32| -> Pos2 {
-        Pos2::new(
-            rect.left() + nx * rect.width(),
-            rect.top() + ny * rect.height(),
-        )
-    };
-    let s = (rect.width() / 16.0).max(0.85);
-    let stroke = Stroke::new(1.55 * s, color);
-    let thin = Stroke::new(1.3 * s, color);
-
-    match icon {
-        Icon::Sliders => {
-            for (y, kx) in [(0.26, 0.34), (0.50, 0.68), (0.74, 0.42)] {
-                painter.line_segment([pt(0.14, y), pt(0.86, y)], thin);
-                painter.circle_filled(pt(kx, y), 2.1 * s, color);
-            }
-        }
-        Icon::Gauge => {
-            // Semicircular speedometer arc
-            let c = pt(0.50, 0.66);
-            let r = rect.width() * 0.36;
-            let segs = 12;
-            let start = std::f32::consts::PI * 1.12;
-            let end = -std::f32::consts::PI * 0.12;
-            for i in 0..segs {
-                let t0 = i as f32 / segs as f32;
-                let t1 = (i + 1) as f32 / segs as f32;
-                let a0 = start + (end - start) * t0;
-                let a1 = start + (end - start) * t1;
-                painter.line_segment(
-                    [
-                        Pos2::new(c.x + a0.cos() * r, c.y - a0.sin() * r),
-                        Pos2::new(c.x + a1.cos() * r, c.y - a1.sin() * r),
-                    ],
-                    stroke,
-                );
-            }
-            // Needle
-            painter.line_segment([c, pt(0.73, 0.36)], stroke);
-            painter.circle_filled(c, 1.9 * s, color);
-        }
-        Icon::Chart => {
-            for (x0, top) in [(0.16, 0.52), (0.42, 0.24), (0.68, 0.38)] {
-                let bar = Rect::from_min_max(pt(x0, top), pt(x0 + 0.17, 0.84));
-                painter.rect_filled(bar, CornerRadius::same(2), color);
-            }
-        }
-        Icon::Info => {
-            painter.circle_stroke(rect.center(), rect.width() * 0.39, thin);
-            painter.circle_filled(pt(0.50, 0.32), 1.15 * s, color);
-            painter.line_segment([pt(0.50, 0.47), pt(0.50, 0.72)], stroke);
-        }
-        Icon::Play => {
-            let pts = vec![pt(0.28, 0.18), pt(0.84, 0.50), pt(0.28, 0.82)];
-            painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
-        }
-        Icon::Stop => {
-            let sq = Rect::from_min_max(pt(0.22, 0.22), pt(0.78, 0.78));
-            painter.rect_filled(sq, CornerRadius::same(2), color);
-        }
-        Icon::Refresh => {
-            let c = rect.center();
-            let r = rect.width() * 0.34;
-            let segs = 12;
-            let start = 0.45f32;
-            let end = std::f32::consts::TAU - 0.55;
-            for i in 0..segs {
-                let t0 = i as f32 / segs as f32;
-                let t1 = (i + 1) as f32 / segs as f32;
-                let a0 = start + (end - start) * t0;
-                let a1 = start + (end - start) * t1;
-                painter.line_segment(
-                    [
-                        Pos2::new(c.x + a0.cos() * r, c.y + a0.sin() * r),
-                        Pos2::new(c.x + a1.cos() * r, c.y + a1.sin() * r),
-                    ],
-                    stroke,
-                );
-            }
-            painter.line_segment([pt(0.68, 0.14), pt(0.84, 0.30)], stroke);
-            painter.line_segment([pt(0.84, 0.30), pt(0.64, 0.34)], stroke);
-        }
-        Icon::Folder => {
-            let body = Rect::from_min_max(pt(0.12, 0.32), pt(0.88, 0.82));
-            painter.rect_stroke(body, CornerRadius::same(2), thin, StrokeKind::Inside);
-            painter.line_segment([pt(0.14, 0.32), pt(0.24, 0.20)], thin);
-            painter.line_segment([pt(0.24, 0.20), pt(0.46, 0.20)], thin);
-            painter.line_segment([pt(0.46, 0.20), pt(0.54, 0.32)], thin);
-        }
-        Icon::ShieldCheck => {
-            let outline = [
-                pt(0.50, 0.12),
-                pt(0.84, 0.24),
-                pt(0.80, 0.58),
-                pt(0.50, 0.88),
-                pt(0.20, 0.58),
-                pt(0.16, 0.24),
-            ];
-            for i in 0..outline.len() {
-                painter.line_segment([outline[i], outline[(i + 1) % outline.len()]], thin);
-            }
-            painter.line_segment([pt(0.34, 0.52), pt(0.46, 0.64)], stroke);
-            painter.line_segment([pt(0.46, 0.64), pt(0.68, 0.38)], stroke);
-        }
-        Icon::Alert => {
-            let tri = [pt(0.50, 0.14), pt(0.88, 0.84), pt(0.12, 0.84)];
-            for i in 0..3 {
-                painter.line_segment([tri[i], tri[(i + 1) % 3]], thin);
-            }
-            painter.line_segment([pt(0.50, 0.38), pt(0.50, 0.60)], stroke);
-            painter.circle_filled(pt(0.50, 0.72), 1.15 * s, color);
-        }
-        Icon::Sun => {
-            let c = rect.center();
-            painter.circle_stroke(c, rect.width() * 0.20, stroke);
-            for i in 0..8 {
-                let a = (i as f32) * std::f32::consts::FRAC_PI_4;
-                let p0 = Pos2::new(
-                    c.x + a.cos() * rect.width() * 0.30,
-                    c.y + a.sin() * rect.width() * 0.30,
-                );
-                let p1 = Pos2::new(
-                    c.x + a.cos() * rect.width() * 0.42,
-                    c.y + a.sin() * rect.width() * 0.42,
-                );
-                painter.line_segment([p0, p1], thin);
-            }
-        }
-        Icon::Moon => {
-            let c = rect.center();
-            let r = rect.width() * 0.34;
-            let segs = 12;
-            let start = -0.7f32;
-            let end = std::f32::consts::PI + 1.0;
-            for i in 0..segs {
-                let t0 = i as f32 / segs as f32;
-                let t1 = (i + 1) as f32 / segs as f32;
-                let a0 = start + (end - start) * t0;
-                let a1 = start + (end - start) * t1;
-                painter.line_segment(
-                    [
-                        Pos2::new(c.x + a0.cos() * r, c.y + a0.sin() * r),
-                        Pos2::new(c.x + a1.cos() * r, c.y + a1.sin() * r),
-                    ],
-                    stroke,
-                );
-            }
-            painter.line_segment([pt(0.70, 0.24), pt(0.50, 0.46)], thin);
-            painter.line_segment([pt(0.50, 0.46), pt(0.68, 0.74)], thin);
-        }
-        Icon::Save => {
-            let box_r = Rect::from_min_max(pt(0.16, 0.16), pt(0.84, 0.84));
-            painter.rect_stroke(box_r, CornerRadius::same(2), thin, StrokeKind::Inside);
-            let inner = Rect::from_min_max(pt(0.30, 0.18), pt(0.70, 0.42));
-            painter.rect_stroke(inner, CornerRadius::same(1), thin, StrokeKind::Inside);
-            painter.line_segment([pt(0.30, 0.66), pt(0.70, 0.66)], thin);
-        }
-        Icon::Community => {
-            let b1 = Rect::from_min_max(pt(0.12, 0.18), pt(0.72, 0.62));
-            painter.rect_stroke(b1, CornerRadius::same(3), thin, StrokeKind::Inside);
-            painter.line_segment([pt(0.24, 0.62), pt(0.18, 0.78)], thin);
-            painter.line_segment([pt(0.18, 0.78), pt(0.38, 0.62)], thin);
-            let b2 = Rect::from_min_max(pt(0.46, 0.46), pt(0.88, 0.82));
-            painter.rect_stroke(b2, CornerRadius::same(3), thin, StrokeKind::Inside);
-        }
-        Icon::Repo => {
-            // Crisp git branch icon
-            painter.circle_stroke(pt(0.30, 0.26), 2.1 * s, thin);
-            painter.circle_stroke(pt(0.30, 0.74), 2.1 * s, thin);
-            painter.circle_stroke(pt(0.72, 0.36), 2.1 * s, thin);
-            painter.line_segment([pt(0.30, 0.38), pt(0.30, 0.62)], thin);
-            painter.line_segment([pt(0.30, 0.62), pt(0.72, 0.48)], thin);
-        }
-        Icon::ExternalLink => {
-            painter.line_segment([pt(0.24, 0.76), pt(0.78, 0.22)], stroke);
-            painter.line_segment([pt(0.44, 0.22), pt(0.78, 0.22)], stroke);
-            painter.line_segment([pt(0.78, 0.22), pt(0.78, 0.56)], stroke);
-        }
-        Icon::Check => {
-            painter.line_segment([pt(0.20, 0.54), pt(0.42, 0.76)], stroke);
-            painter.line_segment([pt(0.42, 0.76), pt(0.82, 0.26)], stroke);
-        }
-        Icon::Report => {
-            let sheet = Rect::from_min_max(pt(0.18, 0.12), pt(0.82, 0.88));
-            painter.rect_stroke(sheet, CornerRadius::same(2), thin, StrokeKind::Inside);
-            painter.line_segment([pt(0.32, 0.36), pt(0.68, 0.36)], thin);
-            painter.line_segment([pt(0.32, 0.54), pt(0.58, 0.54)], thin);
-            painter.line_segment([pt(0.32, 0.72), pt(0.68, 0.72)], thin);
-        }
-        Icon::Plus => {
-            painter.line_segment([pt(0.50, 0.20), pt(0.50, 0.80)], stroke);
-            painter.line_segment([pt(0.20, 0.50), pt(0.80, 0.50)], stroke);
-        }
-        Icon::Queue => {
-            for y in [0.26, 0.50, 0.74] {
-                painter.circle_filled(pt(0.20, y), 1.45 * s, color);
-                painter.line_segment([pt(0.36, y), pt(0.86, y)], stroke);
-            }
-        }
-        Icon::Trash => {
-            painter.line_segment([pt(0.18, 0.28), pt(0.82, 0.28)], thin);
-            painter.line_segment([pt(0.38, 0.18), pt(0.62, 0.18)], thin);
-            let body = Rect::from_min_max(pt(0.26, 0.28), pt(0.74, 0.84));
-            painter.rect_stroke(body, CornerRadius::same(2), thin, StrokeKind::Inside);
-            painter.line_segment([pt(0.42, 0.42), pt(0.42, 0.70)], thin);
-            painter.line_segment([pt(0.58, 0.42), pt(0.58, 0.70)], thin);
-        }
-        Icon::ArrowUp => {
-            painter.line_segment([pt(0.50, 0.24), pt(0.24, 0.54)], stroke);
-            painter.line_segment([pt(0.50, 0.24), pt(0.76, 0.54)], stroke);
-            painter.line_segment([pt(0.50, 0.26), pt(0.50, 0.78)], stroke);
-        }
-        Icon::ArrowDown => {
-            painter.line_segment([pt(0.50, 0.76), pt(0.24, 0.46)], stroke);
-            painter.line_segment([pt(0.50, 0.76), pt(0.76, 0.46)], stroke);
-            painter.line_segment([pt(0.50, 0.22), pt(0.50, 0.74)], stroke);
-        }
-    }
-}
-
-/// High-prominence filled CTA button with vector icon.
-pub fn primary_button(
-    ui: &mut Ui,
-    p: &Palette,
-    label: &str,
-    icon: Option<Icon>,
-    enabled: bool,
-    emerald: bool,
-    height: f32,
-) -> bool {
-    let font = font_semibold(13.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let icon_w = if icon.is_some() { 22.0 } else { 0.0 };
-    let min_w = if height >= 36.0 { 130.0 } else { 78.0 };
-    let desired = Vec2::new((galley.size().x + icon_w + 26.0).max(min_w), height);
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(desired, sense);
-    if enabled && resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let (base, hover, ink) = if emerald {
-        (p.emerald_fill, p.emerald_fill_hover, p.on_semantic)
-    } else {
-        (p.accent_fill, p.accent_fill_hover, p.on_accent)
-    };
-    let (bg, fg, border) = if !enabled {
-        (p.bg_surface_alt, p.text_dim, p.border_subtle)
-    } else if resp.is_pointer_button_down_on() {
-        (base, ink, base)
-    } else if resp.hovered() {
-        (hover, ink, hover)
-    } else {
-        (base, ink, base)
-    };
-
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-
-    let total_w = galley.size().x + icon_w;
-    let mut x = rect.center().x - total_w * 0.5;
-    if let Some(ic) = icon {
-        let icon_rect =
-            Rect::from_center_size(Pos2::new(x + 7.5, rect.center().y), Vec2::splat(14.0));
-        paint_icon(painter, icon_rect, ic, fg);
-        x += icon_w;
-    }
-    painter.galley(
-        Pos2::new(x, rect.center().y - galley.size().y * 0.5),
-        galley,
-        fg,
-    );
-
-    enabled && resp.clicked()
-}
-
-/// Crisp bordered secondary button with optional vector icon.
-pub fn secondary_button(
-    ui: &mut Ui,
-    p: &Palette,
-    label: &str,
-    icon: Option<Icon>,
-    enabled: bool,
-    height: f32,
-) -> bool {
-    let font = font_semibold(12.8);
-    let fg_color = if enabled { p.text_primary } else { p.text_dim };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, fg_color);
-    let icon_w = if icon.is_some() { 20.0 } else { 0.0 };
-    let desired = Vec2::new(galley.size().x + icon_w + 24.0, height);
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(desired, sense);
-    if enabled && resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let (bg, border) = if !enabled {
-        (p.bg_surface_alt, p.border_subtle)
-    } else if resp.hovered() {
-        (p.bg_elevated, p.border_strong)
-    } else {
-        (p.bg_surface_alt, p.border_subtle)
-    };
-
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-
-    let total_w = galley.size().x + icon_w;
-    let mut x = rect.center().x - total_w * 0.5;
-    if let Some(ic) = icon {
-        let icon_rect =
-            Rect::from_center_size(Pos2::new(x + 7.0, rect.center().y), Vec2::splat(13.5));
-        paint_icon(painter, icon_rect, ic, fg_color);
-        x += icon_w;
-    }
-    painter.galley(
-        Pos2::new(x, rect.center().y - galley.size().y * 0.5),
-        galley,
-        fg_color,
-    );
-
-    enabled && resp.clicked()
-}
-
-/// Crimson-accented danger button (for Cancel / Uninstall / Abort actions).
-pub fn danger_button(
-    ui: &mut Ui,
-    p: &Palette,
-    label: &str,
-    icon: Option<Icon>,
-    enabled: bool,
-    filled: bool,
-    height: f32,
-) -> bool {
-    let font = font_semibold(13.0);
-    let fg = if !enabled {
-        p.text_dim
-    } else if filled {
-        p.on_semantic
-    } else {
-        p.rose
-    };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
-    let icon_w = if icon.is_some() { 20.0 } else { 0.0 };
-    let desired = Vec2::new(galley.size().x + icon_w + 26.0, height);
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(desired, sense);
-    if enabled && resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let (bg, border) = if !enabled {
-        (p.bg_surface_alt, p.border_subtle)
-    } else if filled {
-        let b = if resp.hovered() {
-            p.rose_fill_hover
-        } else {
-            p.rose_fill
-        };
-        (b, b)
-    } else if resp.hovered() {
-        (p.rose_soft, p.rose)
-    } else {
-        (p.rose_soft, p.rose_border)
-    };
-
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-
-    let total_w = galley.size().x + icon_w;
-    let mut x = rect.center().x - total_w * 0.5;
-    if let Some(ic) = icon {
-        let icon_rect =
-            Rect::from_center_size(Pos2::new(x + 7.0, rect.center().y), Vec2::splat(13.5));
-        paint_icon(painter, icon_rect, ic, fg);
-        x += icon_w;
-    }
-    painter.galley(
-        Pos2::new(x, rect.center().y - galley.size().y * 0.5),
-        galley,
-        fg,
-    );
-
-    enabled && resp.clicked()
-}
-
-/// Interactive external link pill (never renders the raw URL text; displays a
-/// clean label + icon + crisp external-link indicator + hover tooltip).
-pub fn link_pill(
-    ui: &mut Ui,
-    p: &Palette,
-    label: &str,
-    icon: Icon,
-    tone: Tone,
-    tooltip: &str,
-) -> bool {
-    let (fg, bg, border) = tone.colors(p);
-    let font = font_semibold(12.5);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
-    let desired = Vec2::new(galley.size().x + 48.0, 32.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let fill = if resp.hovered() {
-        Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), if p.dark { 44 } else { 26 })
-    } else {
-        bg
-    };
-    let stroke_col = if resp.hovered() { fg } else { border };
-
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(16), fill);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(16),
-        Stroke::new(1.0_f32, stroke_col),
-        StrokeKind::Inside,
-    );
-
-    let left_icon = Rect::from_center_size(
-        Pos2::new(rect.left() + 16.0, rect.center().y),
-        Vec2::splat(14.0),
-    );
-    paint_icon(painter, left_icon, icon, fg);
-
-    painter.galley(
-        Pos2::new(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        fg,
-    );
-
-    let right_icon = Rect::from_center_size(
-        Pos2::new(rect.right() - 13.0, rect.center().y),
-        Vec2::splat(10.5),
-    );
-    paint_icon(painter, right_icon, Icon::ExternalLink, fg);
-
-    resp.on_hover_text(tooltip).clicked()
-}
-
-/// Compact square icon toggle button (used for Dark/Light theme switcher).
-pub fn icon_button(ui: &mut Ui, p: &Palette, icon: Icon, tooltip: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let bg = if resp.hovered() {
-        p.bg_elevated
-    } else {
-        p.bg_surface_alt
-    };
-    let border = if resp.hovered() {
-        p.border_strong
-    } else {
-        p.border_subtle
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-    paint_icon(
-        painter,
-        Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
-        icon,
-        p.text_primary,
-    );
-    resp.on_hover_text(tooltip).clicked()
-}
-
-/// Compact 24x24 icon action button for inline list controls (queue reorder/remove).
-pub fn mini_icon_button(
-    ui: &mut Ui,
-    p: &Palette,
-    icon: Icon,
-    enabled: bool,
-    danger: bool,
-    tooltip: &str,
-) -> bool {
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), sense);
-    if enabled && resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let fg = if !enabled {
-        p.text_dim
-    } else if danger && resp.hovered() {
-        p.rose
-    } else if resp.hovered() {
-        p.text_primary
-    } else {
-        p.text_secondary
-    };
-    let bg = if enabled && resp.hovered() {
-        if danger { p.rose_soft } else { p.bg_elevated }
-    } else {
-        Color32::TRANSPARENT
-    };
-    let painter = ui.painter();
-    if bg != Color32::TRANSPARENT {
-        painter.rect_filled(rect, CornerRadius::same(6), bg);
-    }
-    paint_icon(
-        painter,
-        Rect::from_center_size(rect.center(), Vec2::splat(13.0)),
-        icon,
-        fg,
-    );
-    enabled && resp.on_hover_text(tooltip).clicked()
-}
-
-/// Modern horizontal telemetry gauge bar with optional threshold tick mark.
-pub fn meter_bar(
-    ui: &mut Ui,
-    p: &Palette,
-    label: &str,
-    value_text: &str,
-    fraction: Option<f32>,
-    threshold_frac: Option<f32>,
-    bar_color: Color32,
-) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(label)
-                    .font(font_semibold(12.0))
-                    .color(p.text_secondary),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(value_text)
-                        .font(font_mono(12.0))
-                        .color(p.text_primary),
-                );
-            });
-        });
-
-        let avail_w = ui.available_width().max(80.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 8.0), Sense::hover());
-        let painter = ui.painter();
-        let cr = CornerRadius::same(4);
-        painter.rect_filled(rect, cr, p.bg_console);
-        painter.rect_stroke(
-            rect,
-            cr,
-            Stroke::new(1.0_f32, p.border_subtle),
-            StrokeKind::Inside,
-        );
-
-        if let Some(f) = fraction {
-            let clamped = f.clamp(0.0, 1.0);
-            if clamped > 0.004 {
-                let fill_w = (rect.width() * clamped).max(6.0).min(rect.width());
-                let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
-                painter.rect_filled(fill_rect, cr, bar_color);
-            }
-        }
-
-        if let Some(tf) = threshold_frac {
-            let tc = tf.clamp(0.02, 0.98);
-            let tx = rect.left() + rect.width() * tc;
-            painter.line_segment(
-                [
-                    Pos2::new(tx, rect.top() - 2.0),
-                    Pos2::new(tx, rect.bottom() + 2.0),
-                ],
-                Stroke::new(1.6_f32, p.text_secondary),
-            );
-        }
-    });
-}
-
-/// Paints a sleek linear progress bar for active multi-step benchmark series.
-pub fn progress_bar(ui: &mut Ui, p: &Palette, fraction: f32, color: Color32) {
-    let avail_w = ui.available_width().max(80.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 9.0), Sense::hover());
-    let painter = ui.painter();
-    let cr = CornerRadius::same(5);
-    painter.rect_filled(rect, cr, p.bg_console);
-    painter.rect_stroke(
-        rect,
-        cr,
-        Stroke::new(1.0_f32, p.border_subtle),
-        StrokeKind::Inside,
-    );
-    let f = fraction.clamp(0.0, 1.0);
-    if f > 0.005 {
-        let w = (rect.width() * f).max(8.0).min(rect.width());
-        painter.rect_filled(
-            Rect::from_min_size(rect.min, Vec2::new(w, rect.height())),
-            cr,
-            color,
-        );
-    }
-}
-
 /// Paints a subtle horizontal divider hairline matching the palette.
 pub fn hairline(ui: &mut Ui, p: &Palette) {
     ui.add_space(4.0);
@@ -1309,102 +489,6 @@ pub fn hairline(ui: &mut Ui, p: &Palette) {
     ui.painter()
         .rect_filled(rect, CornerRadius::ZERO, p.border_subtle);
     ui.add_space(4.0);
-}
-
-/// Centered empty-state helper for tables without entries yet.
-pub fn empty_state(ui: &mut Ui, p: &Palette, icon: Icon, title: &str, hint: &str) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(28.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(8), p.bg_surface_alt);
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(8),
-            Stroke::new(1.0_f32, p.border_subtle),
-            StrokeKind::Inside,
-        );
-        paint_icon(
-            ui.painter(),
-            Rect::from_center_size(rect.center(), Vec2::splat(20.0)),
-            icon,
-            p.text_dim,
-        );
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new(title)
-                .font(font_semibold(14.5))
-                .color(p.text_primary),
-        );
-        ui.add_space(3.0);
-        ui.label(
-            RichText::new(hint)
-                .font(font_regular(12.5))
-                .color(p.text_secondary),
-        );
-        ui.add_space(28.0);
-    });
-}
-
-/// Quiet, low-contrast `?` indicator that shows a clean explanation on hover
-/// without adding visual clutter when idle.
-pub fn help_tip(ui: &mut Ui, p: &Palette, title: &str, body: &str) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::Help);
-    }
-    let (bg, border, fg) = if resp.hovered() {
-        (p.accent_soft, p.accent_border, p.accent)
-    } else {
-        (Color32::TRANSPARENT, p.border_subtle, p.text_dim)
-    };
-    let painter = ui.painter();
-    if bg != Color32::TRANSPARENT {
-        painter.circle_filled(rect.center(), 7.5, bg);
-    }
-    painter.circle_stroke(rect.center(), 7.5, Stroke::new(1.0_f32, border));
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "?",
-        font_semibold(10.0),
-        fg,
-    );
-
-    let title_owned = title.to_owned();
-    let body_owned = body.to_owned();
-    let palette = *p;
-    resp.on_hover_ui(move |ui| {
-        ui.set_max_width(300.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(
-                RichText::new(&title_owned)
-                    .font(font_semibold(12.5))
-                    .color(palette.text_primary),
-            );
-            ui.label(
-                RichText::new(&body_owned)
-                    .font(font_regular(11.8))
-                    .color(palette.text_secondary),
-            );
-        });
-    });
-}
-
-/// Paints a crisp numbered circular step pill (used in Launch Plan Preview).
-pub fn step_badge(ui: &mut Ui, p: &Palette, step: usize, active: bool) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-    let bg = if active { p.accent_fill } else { p.accent_soft };
-    let fg = if active { p.on_accent } else { p.accent };
-    ui.painter().circle_filled(rect.center(), 10.5, bg);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        step.to_string(),
-        font_semibold(11.0),
-        fg,
-    );
 }
 
 #[cfg(test)]
