@@ -30,20 +30,22 @@ You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works th
 ### 3. Open the App
 1. Open the extracted folder and double-click **`VIrage-App.exe`**.
    - *Windows SmartScreen notice:* Because this is an unsigned open-source tool, Windows may show *"Windows protected your PC"*. Click **More info** → **Run anyway**.
-2. Use **Test** to choose builds, **Results** to find runs across all profiles and **Compare** to inspect them together. Choose **Settings** to configure your builds. The light and dark themes, Fluxer and GitHub are in the sidebar.
+2. Use **Test** to choose builds, **Results** to find runs across all profiles and **Compare** to inspect them together. The options button of a build opens its paths and benchmark files. **Settings** holds what applies to every build. The theme button, Fluxer and GitHub are in the sidebar.
 
 ### 4. Install the Mod (one click)
-Use **Browse** next to a path to choose a file or folder. Typing and pasting still work. Cancel leaves the field unchanged. Use **Save** to keep your profile changes.
+Use **Browse** next to a path to choose a file or folder. Typing and pasting still work. Cancel leaves the field unchanged. Changes are saved by themselves.
 
-1. In **Settings** choose a build, then select
+1. On **Test** open the options of a build (or **Add a build**), then select
    - your port's **`.exe`** (for example `kelvaroq.exe`, `vodka.exe`, `victory.exe`, or `Legend.exe`), and
    - your port's **`mods\`** folder.
-2. Click **`Install / Update Mod + Routes + INI`**.
+   - Some ports also need the game folder. Set it once in **Settings**, or for a single build in its options.
+2. Under **Benchmark files**, click **Install now** (later **Update**).
 
 *Safe by design:* the app refuses to write into your game folder, backs up any existing `VIrage.ini`, and preserves custom/edited routes and hand-edited `VIrage.ini` files when you uninstall later.
 
 ### 5. Start a Benchmark
-Don't touch mouse or keyboard while the flight is running:
+Don't touch mouse or keyboard while the flight is running. If the program closes without a result, try again without other mods: Beer 0.15.6 closes at the start when `native_input.dll` and VIrage are loaded together.
+
 
 - **Option A — Launch straight from the app:**
   1. On **Test**, tick one or more builds, choose the picture preset and length, then click **Start test**. For a different route, use **Advanced options**. **Add to queue** lets you schedule multiple setups.
@@ -56,11 +58,12 @@ Don't touch mouse or keyboard while the flight is running:
 
 ### 6. View Your Results (or Uninstall)
 - Open **Results** and click a build to view its measurements. Select 2 to 20 results and click **Compare**. Filter by build or route, or drag an external results folder onto the window. No paths are required for saved profiles.
-- From one verified result, choose **Match settings** for the same route, verified game settings and reported upscaler, or **Other versions** for a different version of the same reported port. Unknown upscalers still need checking. **Baseline A** switches the reference for the comparison and exports. Open **Compare metric bars** for FPS, lows, P99 and stutter.
-- With four or more results, each build has its own row. Sort by a metric or click a letter to toggle a curve. Use **A only**, then click another letter to isolate a pair. A stays the baseline when you sort. CSV, HTML and image exports include all selected builds.
-- **Export HTML / PNG** opens the offline report. Choose **Download PNG** there. Select **Results → Reports** to open or delete a single HTML file. **Deleted reports** offers restore and permanent deletion. The measurements and screenshots stay in their original folders. A deleted HTML file is kept on the same drive until you delete it permanently.
+- With one result selected, **Add matching** offers **Same settings** for the same route, verified game settings and reported upscaler, and **Other versions** for a different version of the same reported port. Unknown upscalers still need checking. The first result is the reference for the comparison and exports.
+- **Compare** names a faster build only when both have at least two valid runs and the difference is larger than the spread between runs.
+- With four or more results, each build has its own row. Sort by a metric, and pick up to three builds to show in colour. The others stay grey in the graph. The reference stays the same when you sort. CSV, HTML and image exports include all selected builds.
+- **Export → Report** opens the offline report. Choose **Download PNG** there. Select **Results → Saved reports** to open or delete a single HTML file. **Deleted reports** offers restore and permanent deletion. The measurements and screenshots stay in their original folders. A deleted HTML file is kept on the same drive until you delete it permanently.
 - The interface is based on [freyandere’s original design and mockups](https://github.com/VIrage-bench/VIrage/issues/167), adapted with permission under GPL-3.0-or-later.
-- **Uninstall cleanly:** Open **Settings** in **`VIrage-App.exe`** and click **`Uninstall Mod`** — it removes only the benchmark files, restores your original `VIrage.ini` backup (or preserves an edited `VIrage.ini` if no backup exists), and leaves your custom/edited routes untouched.
+- **Uninstall cleanly:** Open the options of the build in **`VIrage-App.exe`** and click **Remove** under **Benchmark files** — it removes only the benchmark files, restores your original `VIrage.ini` backup (or preserves an edited `VIrage.ini` if no backup exists), and leaves your custom/edited routes untouched.
 
 <details>
 <summary><strong>Manual install / uninstall (without opening the Companion App)</strong></summary>

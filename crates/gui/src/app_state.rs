@@ -54,23 +54,6 @@ impl RunMode {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::SameSession => "Same session (one game process)",
-            Self::RestartAfterPrewarm => "Restart after prewarm (warm cache, fresh process)",
-            Self::FreshProcessPerRun => "Fresh process per run (isolated per run)",
-        }
-    }
-
-    #[cfg(any(windows, test))]
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Self::SameSession => "Same session",
-            Self::RestartAfterPrewarm => "Restart post-prewarm",
-            Self::FreshProcessPerRun => "Fresh/run",
-        }
-    }
-
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "same_session" => Some(Self::SameSession),
@@ -450,6 +433,8 @@ pub struct GuiConfig {
     pub selected_profile: usize,
     pub settings: RunSettings,
     pub results_root: String,
+    /// Game folder of every build that has none of its own.
+    pub game_dir: String,
     pub idle_limits: IdleLimits,
     pub dark_mode: bool,
     /// `false` = Simple default view (Setup -> Install -> Run -> Result);
@@ -464,6 +449,7 @@ impl Default for GuiConfig {
             selected_profile: 0,
             settings: RunSettings::default(),
             results_root: String::new(),
+            game_dir: String::new(),
             idle_limits: IdleLimits::default(),
             dark_mode: true,
             advanced_mode: false,
@@ -482,20 +468,20 @@ impl GuiConfig {
         base.join(GUI_CONFIG_FILENAME)
     }
 
+    #[cfg(any(windows, test))]
+    /// The build with the shared game folder filled in where it has none.
+    pub fn with_game(&self, profile: &PortProfile) -> PortProfile {
+        let mut p = profile.clone();
+        if p.game_dir.trim().is_empty() {
+            p.game_dir.clone_from(&self.game_dir);
+        }
+        p
+    }
+
     pub fn active_profile(&self) -> Option<&PortProfile> {
         self.profiles
             .get(self.selected_profile)
             .or_else(|| self.profiles.first())
-    }
-
-    pub fn active_profile_mut(&mut self) -> &mut PortProfile {
-        if self.profiles.is_empty() {
-            self.profiles.push(PortProfile::default());
-            self.selected_profile = 0;
-        } else if self.selected_profile >= self.profiles.len() {
-            self.selected_profile = 0;
-        }
-        &mut self.profiles[self.selected_profile]
     }
 
     /// Resolves the active results root: explicit `results_root` if set,
@@ -535,6 +521,7 @@ impl GuiConfig {
             "selected_profile": self.selected_profile,
             "settings": self.settings.to_json(),
             "results_root": self.results_root,
+            "game_dir": self.game_dir,
             "idle_limits": self.idle_limits.to_json(),
             "dark_mode": self.dark_mode,
             "advanced_mode": self.advanced_mode,
@@ -564,6 +551,11 @@ impl GuiConfig {
                 .map_or_else(RunSettings::default, RunSettings::from_json),
             results_root: v
                 .get("results_root")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            game_dir: v
+                .get("game_dir")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
@@ -680,6 +672,15 @@ impl GuiConfig {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_build_without_a_game_folder_uses_the_shared_one() {
+        let cfg = GuiConfig { game_dir: r"D:\Game".into(), ..GuiConfig::default() };
+        let own = PortProfile { game_dir: r"E:\Own".into(), ..PortProfile::default() };
+        assert_eq!(cfg.with_game(&PortProfile::default()).game_dir, r"D:\Game");
+        assert_eq!(cfg.with_game(&own).game_dir, r"E:\Own");
+        assert_eq!(GuiConfig::from_json(&cfg.to_json()).game_dir, r"D:\Game");
+    }
+
     fn temp_path(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("bf-gui-state-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -730,6 +731,7 @@ mod tests {
                 run_mode: RunMode::RestartAfterPrewarm,
             },
             results_root: r"D:\BenchResults".into(),
+            game_dir: r"D:\Game".into(),
             idle_limits: IdleLimits {
                 max_cpu_pct: 4.0,
                 max_gpu_pct: 3.0,

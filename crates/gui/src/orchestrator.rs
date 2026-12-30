@@ -75,10 +75,40 @@ pub fn is_title_runner(program: &Path) -> bool {
     let stem = name.strip_suffix(".exe").unwrap_or(&name);
     matches!(
         stem,
-        "larp" | "minixs" | "vodka" | "victory" | "coroq-engine" | "kelvaroq-engine" | "legend-fac" | "tequila"
+        "larp" | "minixs" | "vodka" | "victory" | "coroq-engine" | "kelvaroq-engine" | "legend-fac" | "tequila" | "beer"
     ) || ["larp-", "larp_", "minixs-", "minixs_", "vodka-"]
         .iter()
         .any(|p| stem.starts_with(p) && !stem.contains("launcher"))
+}
+
+/// Ports that read their mods and game folder from the environment. Without
+/// this they load the mods of their own folder, and VIrage never starts.
+fn port_folders(profile: &PortProfile, program: &Path) -> Vec<(String, String)> {
+    let text = program.to_string_lossy().to_lowercase();
+    let name = text.rsplit(['/', '\\']).next().unwrap_or_default();
+    let prefix = match name.strip_suffix(".exe").unwrap_or(name) {
+        "beer" | "beer-launcher" => "BEER",
+        "darner" => "DARNER",
+        _ => return Vec::new(),
+    };
+    let mut env: Vec<_> = [("MODS_DIR", &profile.mods_dir), ("GAME_DIR", &profile.game_dir)]
+        .into_iter()
+        .filter(|(_, dir)| !dir.trim().is_empty())
+        .map(|(key, dir)| (format!("{prefix}_{key}"), dir.trim().to_owned()))
+        .collect();
+    // `beer.exe` sits in `bin`, its settings one folder up. The launcher names
+    // the file; without it Beer starts with defaults and an empty shader cache.
+    if prefix == "BEER"
+        && let Some(file) = program
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .map(|dir| dir.join("beer.toml"))
+            .find(|f| f.is_file())
+    {
+        env.push(("BEER_CONFIG".to_owned(), file.to_string_lossy().into_owned()));
+    }
+    env
 }
 
 /// Whether `path` names an existing `.exe` file: the App shows "Ready" only
@@ -197,6 +227,7 @@ pub fn build_launch_plan(
     }
     let program = PathBuf::from(profile.port_exe.trim());
     let extra = port_args(profile, &program)?;
+    let folders = port_folders(profile, &program);
     let working_dir = program
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -274,6 +305,7 @@ pub fn build_launch_plan(
         if !effective_label.is_empty() {
             env.push(("VIRAGE_LABEL".to_owned(), effective_label.clone()));
         }
+        env.extend(folders.iter().cloned());
         env
     };
 
@@ -333,6 +365,16 @@ pub fn build_launch_plan(
         }
     }
     Ok(steps)
+}
+
+/// The file of the last measured run that this step writes.
+#[cfg(windows)]
+fn last_run_file(series_dir: &Path, env: &[(String, String)]) -> PathBuf {
+    let number = |key: &str| {
+        env.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(1)
+    };
+    let last = (number("VIRAGE_RUN_INDEX") + number("VIRAGE_RUNS")).saturating_sub(1);
+    series_dir.join(if last == 0 { "prewarm.json".to_owned() } else { format!("run_{last:02}.json") })
 }
 
 /// `VIrage-App.log` next to the App, and in the series folder.
@@ -638,6 +680,34 @@ impl SeriesRunner {
                     }
                 };
 
+                // Darner's program starts the game and closes. The run lasts as
+                // long as the game does, and closing the job would end it.
+                #[cfg(windows)]
+                if exit_status.is_some_and(|s| s.success())
+                    && let Some(j) = &job
+                    && j.active_processes().is_some_and(|n| n > 0)
+                {
+                    push_log("  the program started the game and closed. Waiting for the game.".to_owned());
+                    let last = last_run_file(&series_dir, &step.env);
+                    let mut written: Option<std::time::Instant> = None;
+                    while j.active_processes().is_some_and(|n| n > 0)
+                        && !cancel_bg.load(Ordering::Relaxed)
+                    {
+                        // Something else may stay open, such as a browser. The
+                        // game closes itself after its last run.
+                        if written.is_none() && last.is_file() {
+                            written = Some(std::time::Instant::now());
+                        }
+                        if written.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
+                            push_log("  the last run is done, closing what is still open.".to_owned());
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                }
+                #[cfg(windows)]
+                drop(job.take());
+
                 redact_file(&stderr_path);
                 match exit_status {
                     Some(st) if st.success() => {
@@ -785,6 +855,57 @@ mod tests {
             step.label
         );
         cfg
+    }
+
+    #[test]
+    fn beer_and_darner_get_the_chosen_folders() {
+        let game = temp_game_dir("beer-game", &[("game.exe", "")]);
+        let steps = |exe: &str| {
+            let p = PortProfile {
+                name: "Port".into(),
+                port_exe: exe.into(),
+                mods_dir: r"D:\Mods\test".into(),
+                game_dir: game.to_string_lossy().into_owned(),
+                ..PortProfile::default()
+            };
+            build_launch_plan(&p, &RunSettings::default(), Path::new(r"D:\BenchResults\s")).unwrap()
+        };
+        let env = |s: &LaunchStep, k: &str| s.env.iter().find(|e| e.0 == k).map(|e| e.1.clone());
+        let beer = &steps(r"D:\Beer\bin\beer.exe")[0];
+        assert_eq!(beer.args[0], "run");
+        assert!(beer.args[1].ends_with("game.exe"));
+        assert_eq!(beer.args[2], "--execute");
+        assert!(env(beer, "BEER_CONFIG").is_none());
+        let home = temp_game_dir("beer-home", &[("beer.toml", "")]);
+        let own = &steps(&home.join(r"bin\beer.exe").to_string_lossy())[0];
+        assert_eq!(env(own, "BEER_CONFIG").as_deref(), home.join("beer.toml").to_str());
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(env(beer, "BEER_MODS_DIR").as_deref(), Some(r"D:\Mods\test"));
+        let darner = &steps(r"D:\Darner\darner.exe")[0];
+        assert!(darner.args.is_empty());
+        assert_eq!(env(darner, "DARNER_MODS_DIR").as_deref(), Some(r"D:\Mods\test"));
+        assert_eq!(env(darner, "DARNER_GAME_DIR").as_deref(), game.to_str());
+        assert!(env(&steps(r"D:\Ports\Legend.exe")[0], "BEER_MODS_DIR").is_none());
+        std::fs::remove_dir_all(&game).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_hands_over_to_the_game_is_followed_to_the_end() {
+        let dir = temp_game_dir("hand-over", &[]);
+        let step = LaunchStep {
+            label: "hand over".into(),
+            program: "cmd.exe".into(),
+            args: ["/c", "start", "/b", "ping", "-n", "3", "127.0.0.1"].map(str::to_owned).to_vec(),
+            working_dir: None,
+            env: Vec::new(),
+        };
+        let start = std::time::Instant::now();
+        let end = SeriesRunner::start(vec![step], dir.clone(), 0.0).join_for_test();
+        assert_eq!(end.finished_ok, Some(true));
+        assert!(end.log.iter().any(|l| l.contains("Waiting for the game")), "{:?}", end.log);
+        assert!(start.elapsed() > Duration::from_millis(1500));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
