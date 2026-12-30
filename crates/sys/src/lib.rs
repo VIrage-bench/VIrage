@@ -11,6 +11,7 @@
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
 use windows_sys::Win32::System::JobObjects::{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
@@ -142,6 +143,26 @@ impl ProcessJob {
     }
 }
 
+impl ProcessJob {
+    /// How many processes of the job still run. A launcher that starts the
+    /// game and closes leaves the game in the job.
+    pub fn active_processes(&self) -> Option<u32> {
+        // SAFETY: a plain Win32 POD struct, filled by the call below.
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `self.handle` is a valid job handle and `info` has the size passed.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.handle,
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(info.ActiveProcesses)
+    }
+}
+
 impl Drop for ProcessJob {
     fn drop(&mut self) {
         // SAFETY: closing the owned job object handle terminates any remaining child processes.
@@ -179,6 +200,7 @@ mod tests {
 
         let job = ProcessJob::kill_on_close().expect("CreateJobObjectW");
         assert!(!job.assign_raw_process(std::ptr::null_mut()));
+        assert_eq!(job.active_processes(), Some(0));
         drop(job);
     }
 }

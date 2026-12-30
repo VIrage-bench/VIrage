@@ -38,12 +38,14 @@ Use **Browse** next to a path to choose a file or folder. Typing and pasting sti
 1. On **Test** open the options of a build (or **Add a build**), then select
    - your port's **`.exe`** (for example `kelvaroq.exe`, `vodka.exe`, `victory.exe`, or `Legend.exe`), and
    - your port's **`mods\`** folder.
+   - Some ports also need the game folder. Set it once in **Settings**, or for a single build in its options.
 2. Under **Benchmark files**, click **Install now** (later **Update**).
 
 *Safe by design:* the app refuses to write into your game folder, backs up any existing `VIrage.ini`, and preserves custom/edited routes and hand-edited `VIrage.ini` files when you uninstall later.
 
 ### 5. Start a Benchmark
-Don't touch mouse or keyboard while the flight is running:
+Don't touch mouse or keyboard while the flight is running. If the program closes without a result, try again without other mods: Beer 0.15.6 closes at the start when `native_input.dll` and VIrage are loaded together.
+
 
 - **Option A — Launch straight from the app:**
   1. On **Test**, tick one or more builds, choose the picture preset and length, then click **Start test**. For a different route, use **Advanced options**. **Add to queue** lets you schedule multiple setups.

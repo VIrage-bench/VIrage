@@ -18,6 +18,7 @@ pub(super) enum Field {
     Source,
     Results,
     External,
+    SharedGame,
 }
 
 impl Field {
@@ -33,7 +34,7 @@ impl Field {
         match self {
             Self::Port => "Choose the port executable",
             Self::Mods => "Choose the port's mods folder",
-            Self::Game => "Choose the read-only game folder",
+            Self::Game | Self::SharedGame => "Choose the read-only game folder",
             Self::Source => "Choose the source VIrage.asi",
             Self::Results => "Choose the results folder",
             Self::External => "Choose a series folder",

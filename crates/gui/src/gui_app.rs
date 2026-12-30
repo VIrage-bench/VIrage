@@ -719,7 +719,7 @@ impl CompanionApp {
 
     fn refresh_plan_cache_if_needed(&mut self) {
         let key = PlanCacheKey {
-            profile: self.config.active_profile().cloned(),
+            profile: self.config.active_profile().map(|p| self.config.with_game(p)),
             settings: self.config.settings.clone(),
             results_root: self.config.results_root.clone(),
         };
@@ -782,6 +782,7 @@ impl CompanionApp {
             return;
         };
         let settings = self.config.settings.clone();
+        let profile = self.config.with_game(&profile);
         // Reject a missing port before adding a job to the queue.
         let preview_dir = match self.preview_dir_for(&profile) {
             Ok(d) => d,
@@ -819,6 +820,7 @@ impl CompanionApp {
         settings: &RunSettings,
         job_id: Option<u64>,
     ) -> Result<(), String> {
+        let profile = &self.config.with_game(profile);
         check_port_file(&profile.port_exe)?;
         let dir = self.make_series_dir_for(profile, settings)?;
         let steps = build_launch_plan(profile, settings, &dir)?;

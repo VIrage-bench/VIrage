@@ -483,6 +483,7 @@ impl CompanionApp {
     }
 
     fn check_build(&mut self, profile: &PortProfile) -> Result<(), String> {
+        let profile = &self.config.with_game(profile);
         if let Some((_, _, _, out)) = self.workspace.plans.iter().find(|(pr, s, d, _)| {
             pr == profile && s == &self.config.settings && d == &self.config.results_root
         }) {
@@ -1089,7 +1090,7 @@ impl CompanionApp {
             .cloned()
             .or_else(|| {
                 (ended && !good).then(|| {
-                    "The program closed before anything was measured. Check that the build loads mods from the folder you chose, and that you chose the game itself and not its launcher.".to_owned()
+                    "The program closed before anything was measured. Check the mods folder, and try again without other mods: some of them stop VIrage from starting.".to_owned()
                 })
             });
         let mut close = false;
@@ -1645,6 +1646,7 @@ impl CompanionApp {
             return;
         }
         let before = self.config.profiles[idx].clone();
+        let shared = self.config.game_dir.trim().to_owned();
         let picker = &mut self.picker;
         let b = &mut self.config.profiles[idx];
         card(ui, p, "Where it is", |ui| {
@@ -1699,7 +1701,9 @@ impl CompanionApp {
                         p,
                         PathField::Game,
                         &mut b.game_dir,
-                        if needed {
+                        if !shared.is_empty() {
+                            "From Settings"
+                        } else if needed {
                             "No folder chosen"
                         } else {
                             "Optional"
@@ -1709,7 +1713,14 @@ impl CompanionApp {
                 },
             );
         });
-        let (mods, game) = (b.mods_dir.clone(), b.game_dir.clone());
+        let (mods, game) = (
+            b.mods_dir.clone(),
+            if b.game_dir.trim().is_empty() {
+                shared
+            } else {
+                b.game_dir.clone()
+            },
+        );
         self.refresh_target_cache_if_needed(&mods, &game);
         let installed = self.cached_target_asi_installed;
         let backups = self.cached_backups.len();
@@ -1837,6 +1848,22 @@ impl CompanionApp {
                     },
                 );
             });
+            row(
+                ui,
+                p,
+                "Game folder",
+                "Used by every build that has none of its own. VIrage never writes to it.",
+                |ui, w| {
+                    self.picker.edit(
+                        ui,
+                        p,
+                        PathField::SharedGame,
+                        &mut self.config.game_dir,
+                        "No folder chosen",
+                        w,
+                    );
+                },
+            );
             row(
                 ui,
                 p,
