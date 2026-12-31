@@ -639,6 +639,8 @@ pub enum Preset {
     Standard1080,
     /// 2560x1440 output, Series X base profile, otherwise as above.
     High1440,
+    /// 3840x2160 output, Series X base profile, otherwise as above.
+    High4k,
     PortWatchSeriesX,
     PortWatchSeriesS,
     /// The picture rules of the full PortWatch presets, downtown pass only.
@@ -647,8 +649,8 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub const ALL: [Self; 7] = [
-        Self::Custom, Self::Standard1080, Self::High1440, Self::PortWatchSeriesX, Self::PortWatchSeriesS,
+    pub const ALL: [Self; 8] = [
+        Self::Custom, Self::Standard1080, Self::High1440, Self::High4k, Self::PortWatchSeriesX, Self::PortWatchSeriesS,
         Self::PortWatchShortSeriesX, Self::PortWatchShortSeriesS,
     ];
 
@@ -661,7 +663,7 @@ impl Preset {
         match self {
             Self::PortWatchSeriesX | Self::PortWatchSeriesS => Some(crate::track::PORTWATCH_FULL),
             Self::PortWatchShortSeriesX | Self::PortWatchShortSeriesS => Some(crate::track::PORTWATCH_SHORT),
-            Self::Custom | Self::Standard1080 | Self::High1440 => None,
+            Self::Custom | Self::Standard1080 | Self::High1440 | Self::High4k => None,
         }
     }
 
@@ -716,6 +718,7 @@ impl Preset {
             Self::Custom => "custom",
             Self::Standard1080 => "1080p-standard",
             Self::High1440 => "1440p-high",
+            Self::High4k => "4k-high",
             Self::PortWatchSeriesX => "portwatch-series-x",
             Self::PortWatchSeriesS => "portwatch-series-s",
             Self::PortWatchShortSeriesX => "portwatch-short-series-x",
@@ -734,6 +737,7 @@ impl Preset {
             Self::Custom => None,
             Self::Standard1080 => Some(([1920, 1080], SERIES_S_PROFILE, None)),
             Self::High1440 => Some(([2560, 1440], SERIES_X_PROFILE, None)),
+            Self::High4k => Some(([3840, 2160], SERIES_X_PROFILE, None)),
             Self::PortWatchSeriesX | Self::PortWatchShortSeriesX => Some(([3840, 2160], SERIES_X_PROFILE, Some([2560, 1440]))),
             Self::PortWatchSeriesS | Self::PortWatchShortSeriesS => Some(([1920, 1080], SERIES_S_PROFILE, Some([1280, 720]))),
         }
@@ -1344,7 +1348,7 @@ pub(crate) mod tests {
                     let bad = Snapshot::decode(&raw).unwrap();
                     let expected = format!("RT {label} shadows {text}, expected {required}");
                     assert_eq!(snapshot_problems(&bad, preset), std::slice::from_ref(&expected));
-                    for old in [Preset::Standard1080, Preset::High1440, Preset::Custom] {
+                    for old in [Preset::Standard1080, Preset::High1440, Preset::High4k, Preset::Custom] {
                         assert_eq!(snapshot_problems(&bad, old), snapshot_problems(&good, old));
                     }
                     let mut rec = SettingsRecord {
@@ -1360,6 +1364,24 @@ pub(crate) mod tests {
                 put(&mut raw.block, key, &level.to_le_bytes());
             }
         }
+    }
+
+    #[test]
+    fn the_4k_preset_has_the_rules_of_1440p_at_its_own_output_size() {
+        let mut raw = sample_raw();
+        raw.output = [3840, 2160];
+        put(&mut raw.block, "video.resolutionFullscreen", &[3840u32.to_le_bytes(), 2160u32.to_le_bytes()].concat());
+        let s = Snapshot::decode(&raw).unwrap();
+        let rec = SettingsRecord { start: Ok(s.clone()), end: Ok(s.clone()), prewarm: Some(prewarm_for(&s)) };
+        let mut f = facts(Preset::High4k);
+        assert_eq!(compliance(&rec, &f), Vec::<String>::new());
+        assert_eq!(seal(&f, &[]), "VALIDATED \u{b7} 4K-HIGH");
+        assert_eq!(snapshot_problems(&s, Preset::High1440), ["output 3840x2160, expected 2560x1440"]);
+        assert!(compliance(&compliant_record(), &f).contains(&"output 2560x1440, expected 3840x2160".to_owned()));
+        // Any route and any render size: only PortWatch fixes those.
+        assert!(Preset::High4k.portwatch_track().is_none() && Preset::High4k.target().unwrap().2.is_none());
+        f.frame_generation = FrameGenCheck::measured(7200, 1, 3600);
+        assert!(!compliance(&rec, &f).is_empty());
     }
 
     #[test]
@@ -1548,6 +1570,7 @@ pub(crate) mod tests {
         t.base_profile = 7;
         assert!(t.label("FG:x2").starts_with("3440x1440 | Render 1706x960 | Base:0x00000007 | RT:Low/High |"), "{}", t.label("FG:x2"));
         assert_eq!(Preset::parse(" 1440P-High "), Some(Preset::High1440));
+        assert_eq!(Preset::parse("4k-high"), Some(Preset::High4k));
         assert_eq!(Preset::parse("4k"), None);
         assert_eq!(output_name([1920, 1080]), "1080p");
     }

@@ -472,8 +472,9 @@ every member except display calibration and the adapter and monitor choice
 | `custom` (default) | any | any; always sealed `CUSTOM / UNRANKED` |
 | `1080p-standard` | 1920x1080 | Series S |
 | `1440p-high` | 2560x1440 | Series X |
+| `4k-high` | 3840x2160 | Series X |
 
-A run meets `1080p-standard` or `1440p-high` only if every rule below holds.
+A run meets `1080p-standard`, `1440p-high` or `4k-high` only if every rule below holds.
 
 - **The run**
   - The run is valid.
@@ -496,8 +497,8 @@ A run meets `1080p-standard` or `1440p-high` only if every rule below holds.
 
 The seal is one of the following:
 
-- `VALIDATED · 1080P-STANDARD` or `VALIDATED · 1440P-HIGH` when every rule
-  holds;
+- `VALIDATED · 1080P-STANDARD`, `VALIDATED · 1440P-HIGH` or
+  `VALIDATED · 4K-HIGH` when every rule holds;
 - `CUSTOM (NON-COMPLIANT: <reasons>)` when one does not;
 - `CUSTOM / UNRANKED` without a preset;
 - `NOT RATED (prewarm run)` for a prewarm run.

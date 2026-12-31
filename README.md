@@ -146,6 +146,7 @@ VIrage reads the game's real in-memory settings at the start and end of every ru
 | `custom` (default) | any | any | `CUSTOM / UNRANKED` |
 | `1080p-standard` | 1920×1080 | Series S | Motion Blur off, Frame Generation off, valid prewarm run, no mid-run changes |
 | `1440p-high` | 2560×1440 | Series X | Motion Blur off, Frame Generation off, valid prewarm run, no mid-run changes |
+| `4k-high` | 3840×2160 | Series X | Motion Blur off, Frame Generation off, valid prewarm run, no mid-run changes |
 
 [PortWatch Series X and S](docs/portwatch.md) check render and output resolution and both RT shadow levels (Low on X and S). Each preset runs all seven reference passes with prewarm. The short variants fly only the downtown pass, for a test of about 4 minutes.
 
@@ -247,7 +248,7 @@ For CI, benchmark labs, and launchers (especially with the **Headless package** 
 | `VIRAGE_ROUTE` | `route` (relative `.flight` or VIrage `.toml` track) |
 | `VIRAGE_OUTPUT` | `output_dir` |
 | `VIRAGE_LABEL` | `label` (e.g. `kelvaroq-0.3.1-fsr`): names the port (build) in the report and its graphic. VIrage-App uses the profile's name when no label is set |
-| `VIRAGE_PRESET` | `preset` (`custom`, `1080p-standard`, `1440p-high`) |
+| `VIRAGE_PRESET` | `preset` (`custom`, `1080p-standard`, `1440p-high`, `4k-high`) |
 | `VIRAGE_OVERLAY` | `overlay` (`on`, `between_runs`, `off`) |
 | `VIRAGE_SNAPSHOTS=1` | `proof_screenshots = true`: enable optional post-run foreground verification PNGs |
 | `VIRAGE_STRICT_SYS_PAUSE=1` | `strict_sys_pause = true`: invalidate any run with a streaming pause |
