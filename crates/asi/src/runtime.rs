@@ -19,11 +19,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use windows_sys::Win32::System::Performance::QueryPerformanceFrequency;
-
 use crate::engine::{Engine, FrameInput, Order, Status};
 use crate::game::Title;
-use crate::hook::Regs;
 use crate::script::ScriptSide;
 
 mod trace;
@@ -66,17 +63,11 @@ pub const STARTUP_DONE: u8 = 2;
 static FAULT_NEXT_FRAME: AtomicBool = AtomicBool::new(false);
 
 pub fn qpc_frequency() -> u64 {
-    let mut f = 0i64;
-    // SAFETY: valid out-pointer; cannot fail on Windows XP and later.
-    unsafe { QueryPerformanceFrequency(&mut f) };
-    f.max(1) as u64
+    virage_sys::qpc_frequency().max(1)
 }
 
 pub fn qpc_now() -> u64 {
-    let mut c = 0i64;
-    // SAFETY: valid out-pointer.
-    unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut c) };
-    c as u64
+    virage_sys::qpc_now()
 }
 
 /// Installs the process-wide runtime (once).
@@ -155,6 +146,16 @@ impl Runtime {
         *self.status.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Neither hook has work left: no run, nothing to restore. A faulted
+    /// hook does nothing any more, so nothing waits for it.
+    pub fn settled(&self) -> bool {
+        if self.frame_faulted() || self.script_faulted() {
+            return true;
+        }
+        let s = self.status();
+        !s.phase.active() && !s.restore_pending && !self.script_idle_work.load(Ordering::Relaxed)
+    }
+
     fn frame(&self, frame: usize) {
         self.frame_calls.fetch_add(1, Ordering::Relaxed);
         #[cfg(test)]
@@ -230,13 +231,21 @@ impl Runtime {
 ///
 /// # Safety
 /// Called only by the hook thunk with its live register block.
-pub unsafe extern "system" fn on_commit_frame(regs: *mut Regs) {
+#[cfg(windows)]
+pub unsafe extern "system" fn on_commit_frame(regs: *mut crate::hook::Regs) {
+    // SAFETY: the thunk passes a valid register block.
+    unsafe { commit_frame((*regs).rcx as usize) };
+}
+
+/// `camManager::CommitRenderedFrame` is about to run on this thread.
+///
+/// # Safety
+/// `frame` is its argument, the camFrame being committed (or 0).
+pub unsafe fn commit_frame(frame: usize) {
     let Some(rt) = RUNTIME.get() else { return };
     if rt.frame_faulted.load(Ordering::Relaxed) || rt.disabled.load(Ordering::Relaxed) {
         return;
     }
-    // SAFETY: the thunk passes a valid register block.
-    let frame = unsafe { (*regs).rcx } as usize;
     if catch_unwind(AssertUnwindSafe(|| rt.frame(frame))).is_err() {
         rt.frame_faulted.store(true, Ordering::Release);
         let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -255,7 +264,17 @@ pub unsafe extern "system" fn on_commit_frame(regs: *mut Regs) {
 ///
 /// # Safety
 /// Called only by the hook thunk with its live register block.
-pub unsafe extern "system" fn on_script_tick(_regs: *mut Regs) {
+#[cfg(windows)]
+pub unsafe extern "system" fn on_script_tick(_regs: *mut crate::hook::Regs) {
+    // SAFETY: the hooked call itself.
+    unsafe { script_tick() };
+}
+
+/// `scrThread::UpdateAll` is about to run on this thread.
+///
+/// # Safety
+/// Only from that call: title functions are called on the current thread.
+pub unsafe fn script_tick() {
     let Some(rt) = RUNTIME.get() else { return };
     if rt.script_faulted.load(Ordering::Relaxed) || rt.disabled.load(Ordering::Relaxed) {
         return;
@@ -280,27 +299,14 @@ mod tests {
     use crate::envlock::EnvTarget;
     use crate::title;
     use virage_model::route::SHIPPED_ROUTES;
-    use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
-    };
-
-    const PAGE: usize = 0x1000;
+    use crate::testmem::{Protection, commit, protect, reserve};
 
     /// A synthetic title image in this process: the full `SizeOfImage`
     /// reserved, the pages of every `.data` global committed (all zero: no
     /// pause, no front end), every called title function a bare `ret`.
     /// Never freed: the process-wide runtime keeps pointing at it.
     fn synthetic_title() -> usize {
-        let size = title::PE_SIZE_OF_IMAGE as usize;
-        // SAFETY: a plain reservation of free address space.
-        let base = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) } as usize;
-        assert_ne!(base, 0);
-        let commit = |addr: usize, len: usize| {
-            let start = addr & !(PAGE - 1);
-            let end = (addr + len + PAGE - 1) & !(PAGE - 1);
-            // SAFETY: inside our own reservation.
-            assert!(!unsafe { VirtualAlloc(start as _, end - start, MEM_COMMIT, PAGE_READWRITE) }.is_null());
-        };
+        let base = reserve(title::PE_SIZE_OF_IMAGE as usize);
         for (rva, width) in title::DATA_GLOBALS {
             commit(base + rva, width);
         }
@@ -310,10 +316,7 @@ mod tests {
             unsafe { ((base + s.rva) as *mut u8).write(0xC3) };
         }
         for s in title::CALLED_SITES {
-            let mut old = 0;
-            // SAFETY: committed pages of our reservation.
-            let ok = unsafe { VirtualProtect(((base + s.rva) & !(PAGE - 1)) as _, PAGE, PAGE_EXECUTE_READ, &mut old) };
-            assert_ne!(ok, 0);
+            protect(base + s.rva, 1, Protection::ReadExecute);
         }
         base
     }
@@ -346,21 +349,34 @@ mod tests {
         // The status copy is refreshed under the engine lock.
         let st = rt.status();
         assert!(st.run_id == 1 && st.phase.active() && !st.result_ready, "{st:?}");
+        assert!(!rt.settled(), "the hooks are needed while a run flies");
 
         let mut cam = [0u8; title::cam_frame::SIZE];
+        let frame = cam.as_mut_ptr() as usize;
+        #[cfg(windows)]
         // SAFETY: plain integers.
-        let mut regs: Regs = unsafe { std::mem::zeroed() };
-        regs.rcx = cam.as_mut_ptr() as u64;
+        let mut regs: crate::hook::Regs = unsafe { std::mem::zeroed() };
+        #[cfg(windows)]
+        {
+            regs.rcx = frame as u64;
+        }
         let step = rt.qpc_freq / 60;
         let mut qpc = 1_000_000_u64;
         let mut frames = 0u64;
         let mut tick = |frames: &mut u64| {
             qpc += step;
             put(title::ENGINE_FRAME_QPC, qpc);
+            #[cfg(windows)]
             // SAFETY: a valid register block whose rcx is a camFrame-sized buffer.
             unsafe {
                 on_commit_frame(&mut regs);
                 on_script_tick(&mut regs);
+            }
+            #[cfg(not(windows))]
+            // SAFETY: a camFrame-sized buffer.
+            unsafe {
+                commit_frame(frame);
+                script_tick();
             }
             *frames += 1;
         };
@@ -393,6 +409,7 @@ mod tests {
         let pos = &cam[title::cam_frame::POSITION..title::cam_frame::POSITION + 16];
         assert!(pos.iter().any(|&b| b != 0), "camera position never written");
         assert!(!rt.status().result_ready && !rt.status().phase.active());
+        assert!(rt.settled());
 
         // Disabled after a failed setup: both callbacks return at once.
         rt.disabled.store(true, Ordering::SeqCst);

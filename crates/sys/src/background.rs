@@ -623,7 +623,7 @@ impl Sampler {
         }
         let s = Sample {
             t_s,
-            process_count: process_count(&excluded)?,
+            process_count: Some(process_count(&excluded)?),
             ram_other_mib: (ram_total - ram_avail - game_ws).max(0.0),
             ram_game_mib: game_ws,
             ram_available_mib: ram_avail,
@@ -1111,7 +1111,7 @@ mod tests {
         let sample = s.sample(0.3).expect("sample");
         let (total, avail) = ram_mib().unwrap();
         println!(
-            "processes {} | RAM total {total:.0} avail {avail:.0} other {:.0} game {:.1} MiB | CPU other {:.2} % game {:.2} % | VRAM other {:?} MiB ({}) | GPU other {:?} % title {:?} % contention {:?} % ({}) | cost {:.2} ms",
+            "processes {:?} | RAM total {total:.0} avail {avail:.0} other {:.0} game {:.1} MiB | CPU other {:.2} % game {:.2} % | VRAM other {:?} MiB ({}) | GPU other {:?} % title {:?} % contention {:?} % ({}) | cost {:.2} ms",
             sample.process_count,
             sample.ram_other_mib,
             sample.ram_game_mib,
@@ -1125,7 +1125,7 @@ mod tests {
             s.load.gpu_status,
             s.load.cost_ms[0]
         );
-        assert!(sample.process_count > 10);
+        assert!(sample.process_count.is_some_and(|n| n > 10));
         assert!(sample.ram_other_mib > 0.0 && sample.ram_other_mib < total);
         assert!(sample.ram_game_mib > 0.0);
         assert!((0.0..=100.0).contains(&sample.cpu_other_pct) && sample.cpu_game_pct > 0.0);

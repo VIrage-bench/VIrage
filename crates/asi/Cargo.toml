@@ -29,7 +29,10 @@ virage-sys.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
-[dependencies.windows-sys]
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
 features = [
     "Win32_Foundation",
@@ -51,7 +54,7 @@ features = [
     "Win32_System_Time",
 ]
 
-[dev-dependencies.windows-sys]
+[target.'cfg(windows)'.dev-dependencies.windows-sys]
 workspace = true
 features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"]
 

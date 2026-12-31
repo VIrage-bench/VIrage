@@ -7,6 +7,7 @@
 //!
 //! RVAs are relative to the image base, which differs between ports.
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod direct;
 
 /// One verified code location: RVA plus the exact bytes expected there.

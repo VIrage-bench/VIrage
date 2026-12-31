@@ -4,9 +4,11 @@
 //! * `.data` globals of the verified image are read and written with
 //!   volatile accesses (the image lives as long as the process; every
 //!   global was checked to be committed and writable before use).
-//! * Heap objects (player, components, DoF manager) are only read through
-//!   `ReadProcessMemory` and written through `WriteProcessMemory`: a stale
-//!   pointer fails instead of faulting.
+//! * Heap objects (player, components, DoF manager) are only read and
+//!   written through the system (`mem`): a stale pointer fails instead of
+//!   faulting.
+//! * Title functions are Win64 code, whatever the port runs on (`win64` is
+//!   the C ABI on Windows).
 //! * Title functions are called with every integer argument widened to 32
 //!   bits (the upper register bits are then defined whatever the callee
 //!   reads); they are called on the script thread only.
@@ -62,15 +64,15 @@ fn classify_vehicle_state(lookup: ComponentLookup, read_flags: impl FnOnce(usize
 }
 use crate::title::{self, cam_frame};
 
-type SetCollisionFn = unsafe extern "C" fn(usize, u32, u32, u32);
-type TeleportFn = unsafe extern "C" fn(usize, f32, f32, f32, u32, u32, u32, f32);
-type SetTimeFn = unsafe extern "C" fn(i32, i32, i32);
-type FindWeatherFn = unsafe extern "C" fn(u32) -> u32;
-type SetWeatherFn = unsafe extern "C" fn(u32, u32, u32, u32, f32, u32, u32);
-type ClearWeatherFn = unsafe extern "C" fn();
-type FadedOutFn = unsafe extern "C" fn() -> u8;
-type RenderScriptCamsFn = unsafe extern "C" fn(u32, u32, u32, u32, u32, u32);
-type KillThreadFn = unsafe extern "C" fn(usize);
+type SetCollisionFn = unsafe extern "win64" fn(usize, u32, u32, u32);
+type TeleportFn = unsafe extern "win64" fn(usize, f32, f32, f32, u32, u32, u32, f32);
+type SetTimeFn = unsafe extern "win64" fn(i32, i32, i32);
+type FindWeatherFn = unsafe extern "win64" fn(u32) -> u32;
+type SetWeatherFn = unsafe extern "win64" fn(u32, u32, u32, u32, f32, u32, u32);
+type ClearWeatherFn = unsafe extern "win64" fn();
+type FadedOutFn = unsafe extern "win64" fn() -> u8;
+type RenderScriptCamsFn = unsafe extern "win64" fn(u32, u32, u32, u32, u32, u32);
+type KillThreadFn = unsafe extern "win64" fn(usize);
 
 /// The entries of the start-up skip (`title::startup`).
 struct StartupEntries {
@@ -714,24 +716,12 @@ mod tests {
         use crate::startup::{self, CAMS_AGAIN_TICKS, CLEAN_TICKS, ScriptThreads, StartupSkip};
         use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
         use title::startup as st;
-        use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
-        };
-        const PAGE: usize = 0x1000;
+        use crate::testmem::{Protection, commit, protect, reserve};
         static FADED: AtomicU8 = AtomicU8::new(1);
         // Calls of the camera switch: count, its fourth and its first argument.
         static CAMS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(7)];
-        let size = title::PE_SIZE_OF_IMAGE as usize;
-        // SAFETY: a plain reservation of free address space (kept for the
-        // rest of the test process).
-        let base = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) } as usize;
-        assert_ne!(base, 0);
-        let commit = |addr: usize, len: usize| {
-            let start = addr & !(PAGE - 1);
-            let end = (addr + len + PAGE - 1) & !(PAGE - 1);
-            // SAFETY: inside our own reservation.
-            assert!(!unsafe { VirtualAlloc(start as _, end - start, MEM_COMMIT, PAGE_READWRITE) }.is_null());
-        };
+        // Kept for the rest of the test process.
+        let base = reserve(title::PE_SIZE_OF_IMAGE as usize);
         for (rva, width) in st::GLOBALS.into_iter().chain([(title::LOCAL_PLAYER, 8)]) {
             commit(base + rva, width);
         }
@@ -752,10 +742,7 @@ mod tests {
             commit(base + rva, bytes.len());
             // SAFETY: committed read-write just above.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), (base + rva) as *mut u8, bytes.len()) };
-            let mut old = 0;
-            // SAFETY: committed pages of our reservation.
-            let ok = unsafe { VirtualProtect(((base + rva) & !(PAGE - 1)) as _, PAGE, PAGE_EXECUTE_READ, &mut old) };
-            assert_ne!(ok, 0);
+            protect(base + rva, bytes.len(), Protection::ReadExecute);
         }
         // A vtable in .rdata whose kill slot holds the kill entry, and one on
         // the heap (not the title's).

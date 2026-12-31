@@ -20,7 +20,7 @@
 
 use std::time::Duration;
 
-use crate::hook::{self, Collision};
+use crate::collision::{Collision, classify};
 use crate::mem::{self, Region};
 use crate::title::{self, CodeSite};
 
@@ -446,7 +446,7 @@ pub(crate) fn check_sites(m: &impl Memory, base: usize, sites: impl Iterator<Ite
             let state = match read_vec(m, base + s.rva, s.bytes.len()) {
                 None => SiteState::Unreadable,
                 Some(b) if b == s.bytes => SiteState::Ok,
-                Some(b) => match hook::classify(base + s.rva, &b) {
+                Some(b) => match classify(base + s.rva, &b) {
                     Collision::Unknown => SiteState::Mismatch,
                     c => SiteState::Hooked(c),
                 },
@@ -1007,14 +1007,9 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn with_header(header: &[u8]) -> Self {
-            use windows_sys::Win32::System::Memory::{
-                MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_NOACCESS, PAGE_READONLY, VirtualAlloc, VirtualProtect,
-            };
+            use crate::testmem::{Protection, protect};
             let guard = RESERVATION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let size = title::PE_SIZE_OF_IMAGE as usize;
-            // SAFETY: plain reservation, released by `drop`.
-            let base = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) } as usize;
-            assert_ne!(base, 0);
+            let base = crate::testmem::reserve(title::PE_SIZE_OF_IMAGE as usize);
             let r = Self { base, _one_at_a_time: guard };
             r.write(base, header);
             let code = || {
@@ -1038,16 +1033,9 @@ pub(crate) mod tests {
             {
                 r.commit(base + rva, width);
             }
-            let protect = |addr: usize, len: usize, prot| {
-                let start = addr & !(PAGE - 1);
-                let end = (addr + len + PAGE - 1) & !(PAGE - 1);
-                let mut old = 0;
-                // SAFETY: committed pages of our reservation.
-                assert_ne!(unsafe { VirtualProtect(start as _, end - start, prot, &mut old) }, 0);
-            };
-            protect(base, PAGE, PAGE_READONLY);
+            protect(base, PAGE, Protection::ReadOnly);
             for s in code() {
-                protect(base + s.rva, s.bytes.len(), PAGE_EXECUTE_READ);
+                protect(base + s.rva, s.bytes.len(), Protection::ReadExecute);
             }
             r
         }
@@ -1055,15 +1043,12 @@ pub(crate) mod tests {
         /// Commits the pages of `[addr, addr + len)` read-write (pages
         /// already committed keep their protection).
         pub(crate) fn commit(&self, addr: usize, len: usize) {
-            use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
             assert!(addr >= self.base && addr + len <= self.base + title::PE_SIZE_OF_IMAGE as usize);
             let mut page = addr & !(PAGE - 1);
             while page < addr + len {
                 // Every committed page of the reservation is readable.
                 if !mem::query(page).is_some_and(|r| r.readable) {
-                    // SAFETY: a page of our own reservation.
-                    let p = unsafe { VirtualAlloc(page as _, PAGE, MEM_COMMIT, PAGE_READWRITE) };
-                    assert!(!p.is_null());
+                    crate::testmem::commit(page, PAGE);
                 }
                 page += PAGE;
             }
@@ -1080,10 +1065,7 @@ pub(crate) mod tests {
 
     impl Drop for Reservation {
         fn drop(&mut self) {
-            use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
-            // SAFETY: release our own reservation.
-            let freed = unsafe { VirtualFree(self.base as _, 0, MEM_RELEASE) };
-            assert_ne!(freed, 0);
+            crate::testmem::release(self.base, title::PE_SIZE_OF_IMAGE as usize);
         }
     }
 

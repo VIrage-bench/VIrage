@@ -14,7 +14,10 @@ crate-type = ["rlib"]
 [dependencies]
 virage-model.workspace = true
 
-[dependencies.windows-sys]
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
 features = [
     "Win32_Foundation",

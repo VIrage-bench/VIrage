@@ -10,7 +10,6 @@
 //!   headless builds).
 
 use virage_model::report::UpscalerRecord;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
 /// `(fixed lowercase DLL name, canonical technology tag)`.
 pub const KNOWN_UPSCALERS: &[(&str, &str)] = &[
@@ -36,7 +35,9 @@ pub const KNOWN_UPSCALERS: &[(&str, &str)] = &[
 
 /// Returns `true` iff a module with the exact fixed ASCII DLL name is already
 /// loaded in the current process (never loads or enumerates modules).
+#[cfg(windows)]
 pub(crate) fn probe_module_loaded(dll_name: &str) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     let mut wide: Vec<u16> = dll_name.encode_utf16().collect();
     wide.push(0);
     // SAFETY: NUL-terminated UTF-16 module name; `GetModuleHandleW` only
@@ -60,8 +61,16 @@ pub fn detect_with_probe(mut is_loaded: impl FnMut(&str) -> bool) -> UpscalerRec
 
 /// Probes the current process for loaded upscaler runtimes using fixed
 /// `GetModuleHandleW` lookups only.
-pub fn detect_loaded() -> UpscalerRecord {
-    detect_with_probe(probe_module_loaded)
+#[cfg(windows)]
+pub fn detect_loaded() -> Option<UpscalerRecord> {
+    Some(detect_with_probe(probe_module_loaded))
+}
+
+/// A native port has its upscalers built in, not in DLLs with these names:
+/// not probed, which is not the same as none.
+#[cfg(not(windows))]
+pub fn detect_loaded() -> Option<UpscalerRecord> {
+    None
 }
 
 #[cfg(test)]
@@ -69,6 +78,7 @@ mod tests {
     use super::*;
     use virage_model::report::UPSCALER_METHOD;
 
+    #[cfg(windows)]
     #[test]
     fn probe_module_loaded_finds_kernel32_and_rejects_missing_dll() {
         assert!(probe_module_loaded("kernel32.dll"));
@@ -92,7 +102,6 @@ mod tests {
         );
         assert_eq!(dlss.short(), "DLSS + DLSS-G + Streamline");
 
-        let live = detect_loaded();
-        assert_eq!(live.method, UPSCALER_METHOD);
+        assert_eq!(detect_loaded().map(|live| live.method), cfg!(windows).then(|| UPSCALER_METHOD.to_owned()));
     }
 }

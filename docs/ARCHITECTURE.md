@@ -55,7 +55,8 @@ Unwinding stays enabled because every hook callback catches panics with
 | Crate | Output | Content |
 |---|---|---|
 | `crates/model` | library | Routes (`route.rs`), INI (`config.rs`), frame statistics (`stats.rs`, `analysis.rs`), run and series documents (`report.rs`, `series.rs`), the invalid reasons (`reasons.rs`), frame-generation and background-load records (`framegen.rs`, `background.rs`), game settings, presets and the seal (`settings.rs`), integrity verification (`verify.rs`), the run files of a series folder (`folder.rs`), privacy redaction (`privacy.rs`), offline HTML report (`html.rs`) |
-| `crates/asi` | `virage.dll`, shipped as `VIrage.asi` | Everything that runs inside the title process |
+| `crates/asi` | `virage.dll`, shipped as `VIrage.asi`; a library on Linux | Everything that runs inside the title process. `entry.rs`, `hook.rs`, `boot.rs` and the overlay are Windows only; `linux/` is what a native Linux port's mod starts instead |
+| `crates/pengvin` | `libvirage_pengvin.so` | VIrage as a mod of PengVIn, a native Linux port. Not a workspace member: it has its own lock file ([README](../crates/pengvin/README.md)) |
 | `crates/gui` | `VIrage-App.exe` | Native Windows companion GUI and cross-platform CLI (`verify`, `report`, `check-ini`, `check-idle`, `resolve-track`) |
 
 ## 4. Loading
@@ -338,6 +339,12 @@ triggered in the reference's logs (known limit, `docs/AUDIT.md`).
 | background load | other processes' CPU, RAM, VRAM and GPU engine load, 1 s grid, plus a 1 s baseline before the run (see below) |
 | game settings | the title's settings manager, read only, at the start and at the end of the measurement (see below) |
 | system | OS build, CPU, cores, RAM, every hardware GPU with its exact driver version (registry, DXGI) |
+
+The table and the sections below describe Windows. On Linux memory and
+background load come from `/proc`, and frame generation, video memory, GPU
+load and the game settings are recorded as unavailable. A run document names
+its system in `measurement.platform` (absent on Windows) and carries that
+system's `definitions`; the verifier compares it with those, on any system.
 
 **Frame generation without a hook.** `dxgi.dll` logs `Present_Start`
 (event 42) and `PresentMultiplaneOverlay_Start` (event 55) for every

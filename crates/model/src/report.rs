@@ -10,6 +10,7 @@ use crate::analysis::{self, Spike, WarmupSummary};
 use crate::background::{self, BackgroundLoad};
 use crate::config::{Config, OverlayMode, Override};
 use crate::framegen::{self, FrameGenCheck};
+use crate::platform::Platform;
 use crate::math::Vec3;
 use crate::settings::{RunFacts, SettingsRecord};
 use crate::stats::{self, FrameStats};
@@ -130,7 +131,9 @@ pub struct GpuInfo {
     pub vendor_id: u32,
     pub device_id: u32,
     /// Windows driver version `a.b.c.d` (user-mode driver), empty if unknown.
+    /// Linux: the kernel driver and its version.
     pub driver_version: String,
+    /// Linux: 0 when the kernel driver does not tell it.
     pub dedicated_vram_mb: u64,
     pub shared_memory_mb: u64,
 }
@@ -220,9 +223,10 @@ pub struct TelemetrySample {
     pub vram_mb: Option<f64>,
     /// DXGI non-local segment usage of this process (shared system memory).
     pub shared_vram_mb: Option<f64>,
-    /// Working set of the process.
+    /// Working set of the process (Linux: its resident memory).
     pub process_ram_mb: f64,
-    /// Private commit of the process.
+    /// Private commit of the process (Linux: its own memory in RAM or
+    /// swapped out).
     pub commit_mb: f64,
 }
 
@@ -230,7 +234,8 @@ pub struct TelemetrySample {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Telemetry {
     pub gpu: crate::gpu::Readings,
-    /// `dxgi+psapi`, `psapi` (no DXGI adapter usable) or empty (not sampled).
+    /// `dxgi+psapi`, `psapi` (no DXGI adapter usable), `procfs` (Linux) or
+    /// empty (not sampled).
     pub source: String,
     /// The adapter the VRAM values belong to.
     pub adapter: String,
@@ -595,6 +600,8 @@ impl PassSummary {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunReport {
+    /// The system the title ran on: how the numbers below were read.
+    pub platform: Platform,
     /// 1-based measured run number; 0 for the prewarm run.
     pub run_index: u32,
     /// Prewarm run: flown to fill caches, never aggregated.
@@ -904,34 +911,38 @@ pub fn flown_m(speed_kmh: f64, route_time_s: f64, duration_s: f64, length_m: f64
     round((speed_kmh / 3.6 * route_time_s.min(duration_s)).min(length_m).max(0.0), 1)
 }
 
-/// How the frames were measured (constant for this VIrage version).
-pub fn measurement_json() -> Value {
-    json!({
+/// How the frames were measured (constant for this VIrage version and system).
+pub fn measurement_json(platform: Platform) -> Value {
+    let mut m = json!({
         "frame_source": "native_engine_frames",
         "frame_generation_counted": false,
         "clock": "QueryPerformanceCounter",
         "sync_point": "camManager::CommitRenderedFrame, one sample per engine frame (deduplicated by the engine frame stamp)",
         "dt_resolution_ms": 0.0001,
         "warmup_excluded": true,
-        "frame_generation_check": framegen::METHOD,
-    })
+        "frame_generation_check": platform.frame_generation_method(),
+    });
+    if let Some(key) = platform.key() {
+        m["platform"] = json!(key);
+    }
+    m
 }
 
 /// Plain-language definitions of every derived number (part of each run
 /// document, so a result can be interpreted without this source code).
-pub fn definitions_json() -> Value {
-    definitions_for(false)
+pub fn definitions_json(platform: Platform) -> Value {
+    definitions_for(platform, false)
 }
 
 pub(crate) const PORTWATCH_RT_RULE: &str = ", directional and local RT shadows Low";
 
-pub(crate) fn definitions_for(portwatch: bool) -> Value {
+pub(crate) fn definitions_for(platform: Platform, portwatch: bool) -> Value {
     let rules = if portwatch {
         format!("output and render sizes, base profile{PORTWATCH_RT_RULE}, motion blur off, frame generation measured off or explicitly unverified")
     } else {
         "output size, base profile, motion blur off, frame generation measured off".to_owned()
     };
-    json!({
+    let mut d = json!({
         "native_engine_fps": "Engine frames per second measured inside the title: one QPC sample per engine frame at camManager::CommitRenderedFrame. Frames inserted after the engine (driver, upscaler or port frame generation) are not counted. Same value as avg_fps.",
         "percentiles": "p50/p95/p99/p99_9_ms: nearest-rank percentile sorted[round((n-1)*p)] of the frame times sorted ascending; round() rounds halves away from zero.",
         "low_1pct_avg_fps": "Average definition ('1% low average'): the slowest ceil(n*0.01) frames (at least one), their count x 1000 divided by their summed time in ms, i.e. the average FPS over just those frames.",
@@ -960,7 +971,11 @@ pub(crate) fn definitions_for(portwatch: bool) -> Value {
         "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs a member of 'Performance Log Users' or an administrator; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
         "settings": format!("The title's settings, only read (never written), at the start and at the end of the measurement: the 117 members of the reflected graphics/advanced/video structures of the settings manager's current block, its base profile (Series S / Series X), the applied output size and scaling mode and the final render size. fingerprint = SHA-256 of 'benchflight.settings.v1\\n' + the canonical JSON of the base profile and every member except display calibration (HDR brightness, black level, gamma) and the adapter/monitor choice. seal: VALIDATED \u{b7} <PRESET> when the run meets config.preset ({rules}, a valid prewarm run with the same fingerprint, settings applied and unchanged during the run, a valid run); CUSTOM (NON-COMPLIANT: <reasons>) when it does not; CUSTOM / UNRANKED without a preset; NOT RATED (prewarm run) for the prewarm run."),
         "background": background_definition(background::COLUMNS.len()),
-    })
+    });
+    for (key, text) in platform.definitions() {
+        d[key] = text;
+    }
+    d
 }
 
 /// The definition of `background` in documents with this many columns
@@ -1088,7 +1103,7 @@ impl RunReport {
                 "host_exe": self.system.host_exe,
             },
             "config": config_json(config),
-            "measurement": measurement_json(),
+            "measurement": measurement_json(self.platform),
             "is_warmup_run": self.is_warmup_run,
             "valid": self.valid,
             "invalid_reason": self.invalid_reason,
@@ -1153,7 +1168,7 @@ impl RunReport {
                 "columns": TELEMETRY_COLUMNS,
                 "series": rows,
             },
-            "frame_generation": self.frame_generation.to_json(),
+            "frame_generation": self.frame_generation.to_json(self.platform),
             "background": self.background.as_ref().map_or(Value::Null, BackgroundLoad::to_json),
             "settings": self.settings.to_json(&self.facts(config)),
             "overlay": self.overlay.map_or(Value::Null, OverlayRecord::to_json),
@@ -1171,7 +1186,7 @@ impl RunReport {
             },
             "upscalers": self.upscalers.as_ref().map_or(Value::Null, UpscalerRecord::to_json),
             "snapshots": self.snapshots.as_ref().map_or(Value::Null, SnapshotsRecord::to_json),
-            "definitions": definitions_for(config.preset.is_portwatch()),
+            "definitions": definitions_for(self.platform, config.preset.is_portwatch()),
             "notes": self.notes,
             "integrity": {
                 "mod_sha256": self.integrity.mod_sha256,
@@ -2606,7 +2621,7 @@ pub(crate) mod tests {
         validate_run(&doc).unwrap();
         assert!(csv_meta(&doc).contains(&("story_intro".to_owned(), "n/a (not checked)".to_owned())));
         assert!(!plain.to_txt(&c).contains("Story introduction"));
-        assert!(definitions_json()["story_intro"].as_str().unwrap().contains("lighter scene"));
+        assert!(definitions_json(Platform::Windows)["story_intro"].as_str().unwrap().contains("lighter scene"));
         let cases = [
             (StoryIntro::NotRunning, "not_running", "not running"),
             (StoryIntro::Running, "running", "RUNNING (the title renders a much lighter scene: not comparable with runs without it)"),
@@ -2735,7 +2750,7 @@ pub(crate) mod tests {
             assert_eq!(plain["run"][k], Value::Null, "{k}");
         }
         assert!(
-            definitions_json()["capture_qpc_window"]
+            definitions_json(Platform::Windows)["capture_qpc_window"]
                 .as_str()
                 .unwrap()
                 .contains("[capture_start_qpc_ns, capture_end_qpc_ns)")

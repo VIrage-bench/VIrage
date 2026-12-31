@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::analysis::STREAMING_BIT;
 use crate::collectors::{self, CollectorMetricSummary};
+use crate::platform::Platform;
 use crate::report::{FrameSample, round};
 use crate::{series, settings};
 
@@ -451,8 +452,9 @@ pub fn cpu_short(brand: &str) -> String {
 /// Windows. Sizes are whole GiB. The GPU is the adapter the memory telemetry
 /// followed (the one holding most of the title's memory), found by name in
 /// `system.gpus` (`gpu_pick` = `title`); otherwise the only adapter (`only`)
-/// or the one with the most dedicated memory (`largest`). `Null` without a
-/// `system` record.
+/// or the one with the most dedicated memory (`largest`). On Linux not every
+/// driver tells its memory: with one that does not, every GPU is named
+/// (`unknown`). `Null` without a `system` record.
 fn system_json(d: &Value) -> Value {
     let Some(sys) = d.get("system").filter(|s| s.is_object()) else {
         return Value::Null;
@@ -466,7 +468,13 @@ fn system_json(d: &Value) -> Value {
     let (gpu, pick) = match used.and_then(|n| gpus.iter().find(|g| text(g.get("name")) == Some(n))) {
         Some(g) => (Some(*g), "title"),
         None if gpus.len() == 1 => (Some(gpus[0]), "only"),
+        None if Platform::of(d) == Some(Platform::Linux) && gpus.iter().any(|g| vram(g) == 0) => (None, "unknown"),
         None => (gpus.iter().copied().max_by_key(|g| vram(g)), "largest"),
+    };
+    let every = || gpus.iter().filter_map(|g| text(g.get("name"))).collect::<Vec<_>>().join(" or ");
+    let name = match gpu {
+        Some(g) => text(g.get("name")).map(str::to_owned),
+        None => Some(every()).filter(|n| !n.is_empty()),
     };
     let os = match (text(sys.get("os")), text(sys.get("os_build"))) {
         (Some(os), Some(build)) => Some(format!("{os} ({build})")),
@@ -477,8 +485,8 @@ fn system_json(d: &Value) -> Value {
         "cpu": text(sys.get("cpu")).map(cpu_short),
         "threads": sys.get("logical_cores").and_then(Value::as_u64).filter(|n| *n > 0),
         "ram_gib": whole_gib(sys.get("ram_mb").and_then(Value::as_u64)),
-        "gpu": gpu.and_then(|g| text(g.get("name"))),
-        "gpu_pick": gpu.map(|_| pick),
+        "gpu_pick": name.as_ref().map(|_| pick),
+        "gpu": name,
         "vram_gib": gpu.and_then(|g| whole_gib(Some(vram(g)))),
         "driver": gpu.and_then(|g| text(g.get("driver_version_vendor")).or_else(|| text(g.get("driver_version")))),
         "os": os,
@@ -718,7 +726,7 @@ pub fn render_checked(runs: &[ReportRun], sides: &[SideCheck], generated_utc: &s
                 .filter(|r| r.verified != Some(false))
                 .find_map(|r| r.doc.get("definitions").filter(|d| d.is_object()).cloned())
         })
-        .unwrap_or_else(crate::report::definitions_json);
+        .unwrap_or_else(|| crate::report::definitions_json(Platform::Windows));
     let data = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "generated": generated_utc,
@@ -1205,6 +1213,15 @@ mod tests {
         doc["telemetry"]["adapter"] = json!("");
         let s = system_json(&doc);
         assert_eq!((s["gpu"].as_str(), s["gpu_pick"].as_str()), (Some("NVIDIA GeForce RTX 4080"), Some("largest")));
+        // On Linux 0 is a driver that does not tell its memory: no guess.
+        doc["system"]["gpus"] = json!([gpu("Radeon Graphics", 512, None), gpu("GeForce RTX 4080", 0, None)]);
+        assert_eq!(system_json(&doc)["gpu"], json!("Radeon Graphics"));
+        doc["measurement"] = json!({ "platform": "linux" });
+        let s = system_json(&doc);
+        assert_eq!((s["gpu"].as_str(), s["gpu_pick"].as_str()), (Some("Radeon Graphics or GeForce RTX 4080"), Some("unknown")));
+        assert!(s["vram_gib"].is_null() && s["driver"].is_null());
+        doc["system"]["gpus"] = json!([gpu("Radeon Graphics", 512, None), gpu("Radeon RX 9070 XT", 16304, None)]);
+        assert_eq!(system_json(&doc)["gpu_pick"], json!("largest"));
         doc["system"]["gpus"] = json!([gpu("Radeon RX 7900 XTX", 24560, None)]);
         assert_eq!(system_json(&doc)["gpu_pick"], json!("only"));
         doc["system"]["gpus"] = json!([]);

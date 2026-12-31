@@ -10,7 +10,9 @@
 
 use serde_json::{Value, json};
 
-/// Method name in the report.
+use crate::platform::Platform;
+
+/// Method name in the report (Windows).
 pub const METHOD: &str = "etw_dxgi_present_events";
 /// A presented/title ratio at or above this means generated pictures:
 /// without a generator every title frame is presented at most once, with
@@ -131,10 +133,10 @@ impl FrameGenCheck {
         }
     }
 
-    pub fn to_json(&self) -> Value {
+    pub fn to_json(&self, platform: Platform) -> Value {
         let e = self.estimate();
         json!({
-            "method": METHOD,
+            "method": platform.frame_generation_method(),
             "status": self.status,
             "presented_frames": self.presented,
             "swap_chains": self.swap_chains,
@@ -181,7 +183,7 @@ mod tests {
         let c = FrameGenCheck::measured(7190, 1, 3600);
         assert!(c.ok());
         assert_eq!(c.short(), "FG:x2");
-        let v = c.to_json();
+        let v = c.to_json(Platform::Windows);
         assert_eq!(v["fg_detected"], json!(true));
         assert_eq!(v["multiplier_est"], json!(2));
         assert_eq!(v["ratio"], json!(1.9972));
@@ -193,7 +195,7 @@ mod tests {
         assert_eq!(none.short(), "FG:?");
         let denied = FrameGenCheck::unavailable("access denied");
         assert_eq!(denied.status, "unavailable: access denied");
-        assert_eq!(denied.to_json()["fg_detected"], Value::Null);
+        assert_eq!(denied.to_json(Platform::Windows)["fg_detected"], Value::Null);
         assert_eq!(FrameGenCheck::measured(3601, 1, 3600).short(), "FG:Off");
     }
 }
