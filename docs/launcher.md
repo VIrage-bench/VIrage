@@ -109,6 +109,7 @@ In the run folder (`VIRAGE_SERIES_DIR`):
 | `run_NN.json` | **Authoritative.** One per measured run. Only a document that `VIrage-App verify` accepts is a result |
 | `series_summary.json` | Averages of the series, for display |
 | `report.html` | The report to show or open in a browser |
+| `virage-notices.jsonl` | Only when there is something to say, also while the game runs: one JSON object per line with `event` (`setup_failed`, `settings_mismatch` or `second_copy`) and `text`, a sentence to show the player. Skip an `event` you don't know. It explains, it is never a result |
 | `metrics/` | Collector files, yours and the DLL's |
 
 The DLL writes `report.html` itself. To make it again, or for several series:

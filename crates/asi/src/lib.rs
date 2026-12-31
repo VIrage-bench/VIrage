@@ -9,13 +9,15 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HINSTANCE, TRUE};
+use windows_sys::Win32::Foundation::{
+    BOOL, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, TRUE,
+};
 use windows_sys::Win32::System::LibraryLoader::{
     DisableThreadLibraryCalls, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
     GetModuleHandleExW,
 };
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
-use windows_sys::Win32::System::Threading::CreateThread;
+use windows_sys::Win32::System::Threading::{CreateEventW, CreateThread, GetCurrentProcessId};
 
 pub mod log;
 
@@ -63,6 +65,28 @@ pub(crate) static PORT_WILL_CALL: AtomicBool = AtomicBool::new(false);
 
 /// Version of `sdk/virage.h` this DLL implements.
 pub const PORT_HEADER_VERSION: u32 = 1;
+
+/// Another copy of VIrage was in this process first (#211): two copies would
+/// hook the same places and stop each other, so this one does nothing.
+static SECOND_COPY: AtomicBool = AtomicBool::new(false);
+
+/// Whether this copy stepped aside for another one.
+pub(crate) fn second_copy() -> bool {
+    SECOND_COPY.load(Ordering::SeqCst)
+}
+
+/// Marks `name` as taken for the life of the process. `false` when it already
+/// was. When Windows refuses the mark, the copy counts as the only one, as
+/// before there was a check.
+fn take_mark(name: &str) -> bool {
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated name, no security attributes. The handle stays
+    // open on purpose: Windows drops the mark when the process ends.
+    unsafe {
+        let h = CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr());
+        h.is_null() || GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
 
 /// Whether `DllMain` (or another entry point) pinned the module: hooks are
 /// only installed if so.
@@ -217,6 +241,11 @@ fn pin_module() -> bool {
     ok != 0 && !h.is_null()
 }
 
+/// Whether this copy may hook the title, so only one of its kind may run.
+fn wants_the_process(pinned: bool, interactive: bool, asked_for_a_run: bool) -> bool {
+    pinned && (interactive || asked_for_a_run)
+}
+
 /// DLL entry point.
 ///
 /// # Safety
@@ -228,9 +257,20 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved:
             // SAFETY: our own module handle.
             unsafe { DisableThreadLibraryCalls(module) };
             record_pin(&PINNED, pin_module());
+            // A copy that will not do anything must not keep a later one from
+            // working: one that is not pinned, or a headless one nobody asked
+            // for a run (it stands by in the mods folder of many ports).
+            let works = wants_the_process(
+                PINNED.load(Ordering::SeqCst),
+                cfg!(feature = "interactive"),
+                entry_gate::unattended_hint(),
+            );
+            // SAFETY: plain query of our own process.
+            let first = !works || take_mark(&format!("Local\\VIrage-loaded-{}", unsafe { GetCurrentProcessId() }));
+            SECOND_COPY.store(!first, Ordering::SeqCst);
             // Before the worker: a port that starts the title as soon as
             // LoadLibrary returns leaves the worker no time (#131).
-            if PINNED.load(Ordering::SeqCst) {
+            if first && PINNED.load(Ordering::SeqCst) {
                 // No unwinding across the loader: the panic hook is not set yet.
                 let _ = std::panic::catch_unwind(entry_gate::install_at_load);
             }
@@ -475,6 +515,18 @@ fn record_pin(flag: &AtomicBool, pinned: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_copy_in_a_process_works() {
+        // An idle headless copy or one that cannot work never takes the mark.
+        assert!(!wants_the_process(true, false, false));
+        assert!(!wants_the_process(false, true, true));
+        assert!(wants_the_process(true, true, false) && wants_the_process(true, false, true));
+        let name = format!("Local\\VIrage-test-{}", std::process::id());
+        assert!(take_mark(&name), "first copy");
+        assert!(!take_mark(&name), "second copy");
+        assert!(take_mark(&format!("{name}-other")), "another process has another name");
+    }
     use std::cell::Cell;
 
     #[test]
