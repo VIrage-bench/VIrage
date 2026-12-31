@@ -521,6 +521,12 @@ scaling mode, and the frame-generation state.
 The series summary compares its valid measured runs. `report.html` also
 compares each side with side A.
 
+`report.html` and the App also show which port `.exe` each side was measured
+with (`model/src/exe_id.rs`, from `port_binary_sha256` of its valid measured
+runs). They warn when one side mixes two files, and point out two sides with
+one port name and different files. This is worked out when the page is made, not
+stored: the series summary and its check stay as they are.
+
 **`enforce_preset` is not implemented.** Applying a preset cannot meet the
 rules above:
 
