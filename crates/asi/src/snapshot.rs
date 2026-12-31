@@ -48,6 +48,7 @@ pub fn encode_rgb_png(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
+#[cfg(any(windows, test))]
 fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
     for px in bgra.as_chunks::<4>().0 {
@@ -86,6 +87,7 @@ pub fn write_rgb_snapshot(
 
 /// Capture at the actual client size. Never stretch a smaller window into
 /// a claimed 4K proof. Window capture failures do not change the FPS score.
+#[cfg(windows)]
 pub fn capture_and_write(
     dir: &Path,
     stem: &str,
@@ -103,6 +105,19 @@ pub fn capture_and_write(
     )
 }
 
+/// There is no window of the title's own to capture here, so no run plans a pose.
+#[cfg(not(windows))]
+pub fn capture_and_write(
+    _dir: &Path,
+    _stem: &str,
+    _pose_index: u32,
+    _t_s: f64,
+    _applied: Option<&virage_model::settings::Snapshot>,
+) -> Result<SnapshotEntry, String> {
+    Err("snapshots need Windows".to_owned())
+}
+
+#[cfg(any(windows, test))]
 fn write_client_capture(
     dir: &Path,
     stem: &str,
@@ -129,6 +144,7 @@ fn write_client_capture(
     Ok(entry)
 }
 
+#[cfg(windows)]
 mod win {
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, RECT};

@@ -1,0 +1,7 @@
+name = "VIrage"
+version = "1.1.0"
+abi = "1.6"
+author = "VIrage contributors"
+description = "Benchmark: flies a fixed route through the city, measures every frame and writes a checked report. Ctrl+F8 starts it and cancels it."
+library = "libvirage_pengvin.so"
+enabled = false

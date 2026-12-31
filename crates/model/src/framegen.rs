@@ -5,13 +5,18 @@
 //! BenchFlight's frame rate is never inflated by generated pictures (it
 //! counts the title's frames), but a generator costs GPU time, so a run with
 //! one is not comparable with a run without. The `.asi` counts the presents
-//! from the DXGI runtime's ETW events (no hook); this module turns the two
-//! numbers into the verdict, the same way for the `.asi` and the verifier.
+//! from the DXGI runtime's ETW events (no hook), on Linux the port counts
+//! them; this module turns the two numbers into the verdict, the same way for
+//! the `.asi` and the verifier.
 
 use serde_json::{Value, json};
 
-/// Method name in the report.
+use crate::platform::Platform;
+
+/// Method name in the report (Windows).
 pub const METHOD: &str = "etw_dxgi_present_events";
+/// Method name in the report (Linux).
+pub const METHOD_PORT: &str = "port_picture_count";
 /// A presented/title ratio at or above this means generated pictures:
 /// without a generator every title frame is presented at most once, with
 /// the smallest one (one picture per frame) twice.
@@ -43,11 +48,13 @@ pub fn estimate(presented: u64, title_frames: u64) -> Option<FrameGenEstimate> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameGenCheck {
     /// `ok`, or `unavailable: <why>` (no ETW rights, no DXGI presents seen,
-    /// not measured).
+    /// a port that does not count, not measured).
     pub status: String,
-    /// Presents of the busiest swap chain in the measured window.
+    /// Presents of the busiest swap chain in the measured window; on Linux
+    /// the pictures the port sent to the screen in it.
     pub presented: Option<u64>,
-    /// Swap chains of the process that presented in the window.
+    /// Swap chains of the process that presented in the window (`None` on
+    /// Linux: the port's count does not tell them apart).
     pub swap_chains: Option<u32>,
     /// The title's frames in the window (= CSV rows).
     pub title_frames: Option<u64>,
@@ -86,6 +93,22 @@ impl FrameGenCheck {
             status: "ok".into(),
             presented: Some(presented),
             swap_chains: Some(swap_chains),
+            title_frames: Some(title_frames),
+        }
+    }
+
+    /// A measured window in a port that counts the pictures it sent to the
+    /// screen itself, over all its swap chains.
+    pub fn sent_by_port(sent: u64, title_frames: u64) -> Self {
+        let status = if sent == 0 || title_frames == 0 {
+            "unavailable: the port sent no picture to the screen in the measured window"
+        } else {
+            "ok"
+        };
+        Self {
+            status: status.into(),
+            presented: Some(sent),
+            swap_chains: None,
             title_frames: Some(title_frames),
         }
     }
@@ -131,10 +154,10 @@ impl FrameGenCheck {
         }
     }
 
-    pub fn to_json(&self) -> Value {
+    pub fn to_json(&self, platform: Platform) -> Value {
         let e = self.estimate();
         json!({
-            "method": METHOD,
+            "method": platform.frame_generation_method(),
             "status": self.status,
             "presented_frames": self.presented,
             "swap_chains": self.swap_chains,
@@ -181,7 +204,7 @@ mod tests {
         let c = FrameGenCheck::measured(7190, 1, 3600);
         assert!(c.ok());
         assert_eq!(c.short(), "FG:x2");
-        let v = c.to_json();
+        let v = c.to_json(Platform::Windows);
         assert_eq!(v["fg_detected"], json!(true));
         assert_eq!(v["multiplier_est"], json!(2));
         assert_eq!(v["ratio"], json!(1.9972));
@@ -193,7 +216,18 @@ mod tests {
         assert_eq!(none.short(), "FG:?");
         let denied = FrameGenCheck::unavailable("access denied");
         assert_eq!(denied.status, "unavailable: access denied");
-        assert_eq!(denied.to_json()["fg_detected"], Value::Null);
+        assert_eq!(denied.to_json(Platform::Windows)["fg_detected"], Value::Null);
         assert_eq!(FrameGenCheck::measured(3601, 1, 3600).short(), "FG:Off");
+    }
+
+    #[test]
+    fn a_ports_own_count_reads_back_without_swap_chains() {
+        let c = FrameGenCheck::sent_by_port(7190, 3600);
+        assert_eq!(c.short(), "FG:x2");
+        let v = c.to_json(Platform::Linux);
+        assert_eq!((&v["method"], &v["swap_chains"]), (&json!("port_picture_count"), &Value::Null));
+        assert_eq!(FrameGenCheck::from_json(&v).unwrap(), c);
+        assert_eq!(FrameGenCheck::sent_by_port(3600, 3600).short(), "FG:Off");
+        assert_eq!(FrameGenCheck::sent_by_port(0, 3600).detected(), None);
     }
 }

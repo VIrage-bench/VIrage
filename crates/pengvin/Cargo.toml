@@ -1,0 +1,38 @@
+# VIrage as a mod of PengVIn, the native Linux port. Not a workspace member:
+# PengVIn's launcher builds a mod's folder on its own, with its own lock file.
+#   cargo build --release --locked --manifest-path crates/pengvin/Cargo.toml
+[package]
+name = "virage-pengvin"
+description = "VIrage's benchmark as a PengVIn mod"
+version = "1.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/VIrage-bench/VIrage"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+virage-asi = { path = "../asi", default-features = false }
+virage-model = { path = "../model" }
+pengvin-mod = { git = "https://git.gtahub.st/pengvin-community/pengvin-community-mods.git", rev = "3ac2e95116dd43a9ccead78655bd0fb0a4f79d4c" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Hook callbacks catch panics with `catch_unwind`; unwinding must stay enabled.
+panic = "unwind"
+debug = false
+strip = "symbols"
+
+[workspace]

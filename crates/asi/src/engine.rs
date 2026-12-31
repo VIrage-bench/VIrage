@@ -949,8 +949,8 @@ impl Engine {
         if matches!(phase, Phase::Warmup | Phase::Measuring) && self.invalid.is_none() {
             self.invalid = Some(reason.to_owned());
         }
-        // Called by the worker's watchdog (`engine_stall`) and by the hook
-        // fault handlers (`internal_error`).
+        // Called by the worker's watchdog (`engine_stall`), by the hook fault
+        // handlers (`internal_error`) and when the library stops (`unloaded`).
         self.note(format!("run ended early during {phase:?}: {reason}"));
         self.finish();
     }

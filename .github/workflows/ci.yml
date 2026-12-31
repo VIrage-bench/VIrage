@@ -53,8 +53,13 @@ jobs:
           persist-credentials: false
       - run: rustc --version
       - run: rustup component add clippy
-      - run: cargo test -p virage-model -p virage-gui --locked
-      - run: cargo clippy -p virage-model -p virage-gui --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo test -p virage-asi --no-default-features --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy -p virage-asi --no-default-features --all-targets --locked -- -D warnings
+      # A workspace of its own: the ones above do not reach it.
+      - run: cargo test --manifest-path crates/pengvin/Cargo.toml --locked
+      - run: cargo clippy --manifest-path crates/pengvin/Cargo.toml --all-targets --locked -- -D warnings
 
   python-test:
     name: Python lint and tests

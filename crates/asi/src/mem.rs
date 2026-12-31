@@ -1,16 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Fault-free memory access. Every read of title objects that might have been
 //! freed (entities, pools, components) goes through `ReadProcessMemory` on
-//! our own process: a stale pointer yields `None` instead of an access
-//! violation. Only `.data` globals of the verified image are accessed
-//! directly (they live as long as the image).
+//! our own process (Linux: the port's guarded read): a stale pointer yields
+//! `None` instead of an access violation. Only `.data` globals of the
+//! verified image are accessed directly (they live as long as the image).
 
+#[cfg(target_os = "linux")]
+pub use crate::linux::memory::{query, read_into, write_bytes};
+#[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
-use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_FREE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
-    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
-};
+#[cfg(windows)]
+use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+// `VirtualQuery`'s values, which a Linux port answers with too.
+const MEM_COMMIT: u32 = 0x1000;
+const MEM_FREE: u32 = 0x1_0000;
+const PAGE_NOACCESS: u32 = 0x01;
+const PAGE_READWRITE: u32 = 0x04;
+const PAGE_WRITECOPY: u32 = 0x08;
+const PAGE_EXECUTE: u32 = 0x10;
+const PAGE_EXECUTE_READ: u32 = 0x20;
+const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+const PAGE_GUARD: u32 = 0x100;
 
 /// Plausible user-mode pointer (canonical, above the null region, aligned).
 pub fn ptr_ok(p: u64) -> bool {
@@ -25,6 +39,7 @@ pub fn ptr_ok_align(p: u64, align: u64) -> bool {
 /// Copies `bytes` to `addr` if the whole range is committed and writable;
 /// `false` (nothing written) otherwise. Used for title heap objects whose
 /// lifetime BenchFlight does not control.
+#[cfg(windows)]
 pub fn write_bytes(addr: usize, bytes: &[u8]) -> bool {
     if addr == 0 || addr.checked_add(bytes.len()).is_none() || !range_writable(addr, bytes.len()) {
         return false;
@@ -39,6 +54,7 @@ pub fn write_bytes(addr: usize, bytes: &[u8]) -> bool {
 }
 
 /// Copies `buf.len()` bytes from `addr`; `false` if any byte is unreadable.
+#[cfg(windows)]
 pub fn read_into(addr: usize, buf: &mut [u8]) -> bool {
     if addr == 0 || addr.checked_add(buf.len()).is_none() {
         return false;
@@ -90,6 +106,26 @@ pub struct Region {
     pub free: bool,
 }
 
+impl Region {
+    /// From `VirtualQuery`'s state (`MEM_*`) and protection (`PAGE_*`).
+    pub fn from_query(base: usize, alloc_base: usize, size: usize, state: u32, protect: u32) -> Self {
+        let p = protect;
+        let accessible = state == MEM_COMMIT && p & (PAGE_NOACCESS | PAGE_GUARD) == 0 && p != 0;
+        let executable = p & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY) != 0;
+        let writable = p & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY) != 0;
+        Self {
+            base,
+            alloc_base,
+            size,
+            readable: accessible && p != PAGE_EXECUTE,
+            writable: accessible && writable,
+            executable: accessible && executable,
+            free: state == MEM_FREE,
+        }
+    }
+}
+
+#[cfg(windows)]
 pub fn query(addr: usize) -> Option<Region> {
     // SAFETY: zeroed POD out-parameter of the right size.
     let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
@@ -98,19 +134,13 @@ pub fn query(addr: usize) -> Option<Region> {
     if n == 0 {
         return None;
     }
-    let p = mbi.Protect;
-    let committed = mbi.State == MEM_COMMIT;
-    let accessible = committed && p & (PAGE_NOACCESS | PAGE_GUARD) == 0 && p != 0;
-    let executable = p & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY) != 0;
-    Some(Region {
-        base: mbi.BaseAddress as usize,
-        alloc_base: mbi.AllocationBase as usize,
-        size: mbi.RegionSize,
-        readable: accessible && p != PAGE_EXECUTE,
-        writable: accessible && p & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY) != 0,
-        executable: accessible && executable,
-        free: mbi.State == MEM_FREE,
-    })
+    Some(Region::from_query(
+        mbi.BaseAddress as usize,
+        mbi.AllocationBase as usize,
+        mbi.RegionSize,
+        mbi.State,
+        mbi.Protect,
+    ))
 }
 
 /// All regions of the user address space, in address order.
@@ -155,6 +185,24 @@ mod tests {
         assert_eq!(read_u32(0x7FFF_FFFE_0000), None);
         let a = [1.0f32, 2.0, 3.0, 4.0];
         assert_eq!(read_vec4(a.as_ptr() as usize), Some(a));
+    }
+
+    #[test]
+    fn a_query_answer_becomes_what_may_be_done_there() {
+        let rwx = |state, protect| {
+            let r = Region::from_query(0x1000, 0x1000, 0x2000, state, protect);
+            (r.readable, r.writable, r.executable, r.free)
+        };
+        assert_eq!(rwx(0x1000, 0x02), (true, false, false, false)); // read only
+        assert_eq!(rwx(0x1000, 0x04), (true, true, false, false)); // read + write
+        assert_eq!(rwx(0x1000, 0x10), (false, false, true, false)); // execute only
+        assert_eq!(rwx(0x1000, 0x20), (true, false, true, false)); // read + execute
+        assert_eq!(rwx(0x1000, 0x40), (true, true, true, false)); // all three
+        // No access, a guard page, reserved and free address space.
+        assert_eq!(rwx(0x1000, 0x01), (false, false, false, false));
+        assert_eq!(rwx(0x1000, 0x104), (false, false, false, false));
+        assert_eq!(rwx(0x2000, 0), (false, false, false, false));
+        assert_eq!(rwx(0x1_0000, 0x01), (false, false, false, true));
     }
 
     #[test]

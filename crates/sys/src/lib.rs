@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Shared Windows system primitives for BenchFlight (`virage-asi` and
-//! `virage-gui`):
+//! Shared system primitives for BenchFlight (`virage-asi` and `virage-gui`).
+//! On Linux only the clock, the processor count and the background sampler:
 //!
 //! - System32-only DLL loading ([`system_dll_path`], [`system_library`]) so a
 //!   DLL beside the title or on the search path is never loaded.
@@ -9,21 +9,35 @@
 //!   `qpc_ns` collector contract.
 //! - Privacy-by-construction background-load sampling ([`background`]).
 
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+#[cfg(windows)]
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+#[cfg(windows)]
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+#[cfg(windows)]
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::GetActiveProcessorCount;
 
+#[cfg_attr(target_os = "linux", path = "background_linux.rs")]
 pub mod background;
-pub mod shader_heap;
+#[cfg_attr(target_os = "linux", path = "gpu_linux.rs")]
 pub mod gpu;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{logical_cores, qpc_frequency, qpc_now};
+#[cfg(windows)]
+pub mod shader_heap;
 
 /// The full path of a DLL in the Windows system folder (NUL-terminated UTF-16).
+#[cfg(windows)]
 pub fn system_dll_path(name: &str) -> Option<Vec<u16>> {
     let mut buf = vec![0u16; 520];
     // SAFETY: `buf` has space for `buf.len()` UTF-16 code units.
@@ -41,6 +55,7 @@ pub fn system_dll_path(name: &str) -> Option<Vec<u16>> {
 /// imports from there too). A file of the same name beside the title or on
 /// the search path is never loaded by BenchFlight; a copy of that name the
 /// title loaded from elsewhere is not used either. NULL if not loaded.
+#[cfg(windows)]
 pub fn system_library(name: &str) -> HMODULE {
     let Some(path) = system_dll_path(name) else {
         return std::ptr::null_mut();
@@ -51,6 +66,7 @@ pub fn system_library(name: &str) -> HMODULE {
 }
 
 /// Active logical processors across all processor groups.
+#[cfg(windows)]
 pub fn logical_cores() -> u32 {
     // SAFETY: plain query; 0xFFFF = ALL_PROCESSOR_GROUPS.
     unsafe { GetActiveProcessorCount(0xFFFF) }
@@ -58,6 +74,7 @@ pub fn logical_cores() -> u32 {
 
 /// Performance-counter frequency in ticks per second (`QueryPerformanceFrequency`).
 /// Returns `0` only if Windows reports an invalid frequency.
+#[cfg(windows)]
 pub fn qpc_frequency() -> u64 {
     let mut f = 0i64;
     // SAFETY: valid out-pointer; succeeds on Windows XP and later.
@@ -68,6 +85,7 @@ pub fn qpc_frequency() -> u64 {
 }
 
 /// Current performance-counter tick value (`QueryPerformanceCounter`).
+#[cfg(windows)]
 pub fn qpc_now() -> u64 {
     let mut c = 0i64;
     // SAFETY: valid out-pointer; succeeds on Windows XP and later.
@@ -98,13 +116,16 @@ pub fn qpc_now_ns() -> Option<u64> {
 /// any child process tree (including wrapper launchers and their spawned title
 /// processes) terminates automatically when the job is dropped or the runner
 /// exits unexpectedly.
+#[cfg(windows)]
 pub struct ProcessJob {
     handle: HANDLE,
 }
 
+#[cfg(windows)]
 // SAFETY: a Win32 job object handle is process-wide and safe to send across threads.
 unsafe impl Send for ProcessJob {}
 
+#[cfg(windows)]
 impl ProcessJob {
     /// Creates an anonymous job object that kills all assigned processes when
     /// its last handle closes.
@@ -144,6 +165,7 @@ impl ProcessJob {
     }
 }
 
+#[cfg(windows)]
 impl Drop for ProcessJob {
     fn drop(&mut self) {
         // SAFETY: closing the owned job object handle terminates any remaining child processes.
@@ -173,7 +195,11 @@ mod tests {
         assert!(t1 >= t0);
         assert!(ns0 > 0);
         assert!(logical_cores() >= 1);
+    }
 
+    #[cfg(windows)]
+    #[test]
+    fn system_folder_and_job_helpers_work_on_this_machine() {
         let path = system_dll_path("pdh.dll").expect("system directory");
         assert_eq!(path.last(), Some(&0));
         let text = String::from_utf16_lossy(&path[..path.len() - 1]).to_ascii_lowercase();

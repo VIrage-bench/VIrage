@@ -5,16 +5,20 @@
 //! working set and the private commit (`K32GetProcessMemoryInfo`). Read-only
 //! queries; nothing in the title's render path is touched.
 
+use virage_model::platform::Platform;
 use virage_model::report::{TELEMETRY_INTERVAL_S, Telemetry, TelemetrySample};
-use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::sysinfo::{Adapter, Dxgi};
 
 const MB: f64 = 1024.0 * 1024.0;
 
 /// `(working set MB, private commit MB)` of this process.
+#[cfg(windows)]
 pub fn process_memory() -> Option<(f64, f64)> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // SAFETY: POD out-struct with its size passed.
     let mut c: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
     let cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
@@ -26,6 +30,12 @@ pub fn process_memory() -> Option<(f64, f64)> {
     };
     (ok != 0).then(|| (c.WorkingSetSize as f64 / MB, c.PrivateUsage as f64 / MB))
 }
+
+#[cfg(target_os = "linux")]
+pub use crate::linux::process_memory;
+
+/// What reads the process's memory.
+const PROCESS_SOURCE: &str = Platform::HOST.memory_source();
 
 /// Collects the samples of one run.
 pub struct Sampler {
@@ -46,7 +56,7 @@ impl Sampler {
             }
         }
         let adapter = best.map(|(_, a)| a);
-        let source = if adapter.is_some() { "dxgi+psapi" } else { "psapi" };
+        let source = if adapter.is_some() { "dxgi+psapi" } else { PROCESS_SOURCE };
         let telemetry = Telemetry {
             source: source.to_owned(),
             adapter: adapter.as_ref().map(|a| a.info.name.clone()).unwrap_or_default(),
@@ -132,7 +142,7 @@ mod tests {
         let tel = s.finish();
         let times: Vec<f64> = tel.samples.iter().map(|x| x.t_s).collect();
         assert_eq!(times, vec![0.0, 0.5, 1.01, 2.6, 3.0]);
-        assert!(tel.source == "dxgi+psapi" || tel.source == "psapi");
+        assert!(tel.source == "dxgi+psapi" || tel.source == PROCESS_SOURCE);
         if tel.source == "dxgi+psapi" {
             assert!(!tel.adapter.is_empty());
             assert!(tel.samples.iter().all(|x| x.vram_mb.is_some() && x.shared_vram_mb.is_some()));

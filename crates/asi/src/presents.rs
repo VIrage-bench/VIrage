@@ -43,6 +43,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use virage_model::framegen::FrameGenCheck;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_INVALID_PARAMETER, ERROR_SUCCESS,
     GetLastError, STILL_ACTIVE, WIN32_ERROR,
@@ -144,6 +145,11 @@ impl WindowCount {
     /// Every present of the window was seen.
     pub fn complete(&self) -> bool {
         self.dropped == 0 && self.lost == 0
+    }
+
+    /// The verdict against the title's frames in the window.
+    pub fn check(&self, title_frames: u64) -> FrameGenCheck {
+        FrameGenCheck::measured(self.presented, self.swap_chains, title_frames)
     }
 }
 

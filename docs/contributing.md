@@ -29,6 +29,8 @@ written here is what they follow.
      `cargo clippy -p virage-asi --no-default-features --all-targets --locked -- -D warnings`
    - `cargo test --workspace --locked`, and
      `cargo test -p virage-asi --no-default-features --locked`
+   - on Linux, the same test and clippy with
+     `--manifest-path crates/pengvin/Cargo.toml` in place of `--workspace`
    - `uv run --locked ruff check`, `uv run --locked ruff format --check`,
      `uv run --locked pytest`
    - when the DLL, the runner or packaging change:
