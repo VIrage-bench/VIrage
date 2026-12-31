@@ -18,9 +18,12 @@ codes and `failure.code` values are listed in [Failure codes](failures.md).
 The port printed its usage and stopped: it didn't get the command line it
 expects. Ports started directly (`larp.exe`, `vodka.exe`,
 `vodka-continued.exe` and other `vodka-*` builds, `victory.exe`, the
-Coroq and Kelvaroq engines, and `tequila.exe`) need the game: set the game folder in the App, and
-the App starts them as `run <game exe> --execute`. With a port launcher
+Coroq and Kelvaroq engines, `tequila.exe`, and Mandy's `leonida.exe`) need the game: set the game
+folder in the App, and the App starts them as `run <game exe> --execute`. With a port launcher
 (`larp-launcher.exe`, `vodka-launcher.exe`), the App starts it as is.
+
+Mandy has two engines, both started by `leonida.exe`. For the Native one, set `LEONIDA_NATIVE=1` in the
+environment that starts the App; the game then runs in `leonida-native-game.exe`.
 
 ## "Victory could not write a game save"
 

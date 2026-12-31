@@ -83,6 +83,7 @@ pub fn is_title_runner(program: &Path) -> bool {
     matches!(
         stem,
         "larp" | "minixs" | "vodka" | "victory" | "coroq-engine" | "kelvaroq-engine" | "legend-fac" | "tequila"
+            | "leonida"
     ) || ["larp-", "larp_", "minixs-", "minixs_", "vodka-"]
         .iter()
         .any(|p| stem.starts_with(p) && !stem.contains("launcher"))
@@ -1153,7 +1154,7 @@ mod tests {
             ..PortProfile::default()
         };
         let args = port_args(&profile, Path::new(&profile.port_exe)).unwrap();
-        for name in ["Tequila.exe", "vodka-continued.exe", "VODKA-ZNVER5.EXE"] {
+        for name in ["Tequila.exe", "leonida.exe", "vodka-continued.exe", "VODKA-ZNVER5.EXE"] {
             assert_eq!(port_args(&profile, Path::new(name)).unwrap(), args, "{name}");
         }
         assert_eq!(args[0], "run");
@@ -1177,6 +1178,9 @@ mod tests {
         assert!(is_title_runner(Path::new(r"D:\LMB\bin\larp.exe")));
         assert!(is_title_runner(Path::new("/opt/legend/Legend-FAC.exe")));
         assert!(!is_title_runner(Path::new(r"D:\LMB\larp-launcher.exe")));
+        // Mandy: its engine runs a title, its launcher does not.
+        assert!(is_title_runner(Path::new(r"D:\Mandy\leonida.exe")));
+        assert!(!is_title_runner(Path::new(r"D:\Mandy\Mandy.exe")));
     }
 
     #[test]
