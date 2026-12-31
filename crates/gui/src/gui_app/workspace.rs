@@ -25,7 +25,7 @@ pub(super) struct Workspace {
     pub reversed: bool,
     pub matching: bool,
     pub toast: Option<std::time::Instant>,
-    plans: Vec<(PortProfile, RunSettings, String, Result<(), String>)>,
+    pub(super) plans: Vec<(PortProfile, RunSettings, String, Result<(), String>)>,
 }
 
 pub(super) fn title(ui: &mut Ui, p: &Palette, label: &str) {
@@ -332,15 +332,44 @@ impl CompanionApp {
                         |ui| self.test_actions(ui, p),
                     );
                 }
-                if self.status_is_error
-                    || self
+                let toast = !self.status_is_error
+                    && self
                         .workspace
                         .toast
-                        .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
-                {
-                    let mut banner = inside;
-                    banner.max.y = banner.top() + 37.;
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+                let mut banner = inside;
+                banner.max.y = banner.top() + 37.;
+                // An error stays until it is dismissed, so it gets its own
+                // line. A short message lies over the page: the page must not
+                // move when it comes and goes.
+                if self.status_is_error {
                     inside.min.y = banner.bottom();
+                }
+                ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
+                    ui.set_clip_rect(inside);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("page", self.tab as u8, self.workspace.detail.as_ref()))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            centered_workspace(ui, 1380., |ui| {
+                                ui.add_space(12.);
+                                match self.tab {
+                                    Tab::Benchmark => self.test_screen(ui, p),
+                                    Tab::Profiles => self.settings_screen(ui, p),
+                                    Tab::About => self.about_screen(ui, p),
+                                    Tab::Results => self.library_screen(ui, p),
+                                    Tab::Reports => self.reports_screen(ui, p),
+                                    Tab::Compare => self.compare_screen(ui, p),
+                                    Tab::Detail => self.detail_screen(ui, p),
+                                }
+                                ui.add_space(24.);
+                            });
+                        });
+                });
+                if self.status_is_error || toast {
+                    if toast {
+                        ui.painter().rect_filled(banner, 0, p.bg_surface);
+                    }
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .max_rect(banner)
@@ -364,27 +393,6 @@ impl CompanionApp {
                         },
                     );
                 }
-                ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
-                    ui.set_clip_rect(inside);
-                    egui::ScrollArea::vertical()
-                        .id_salt(("page", self.tab as u8, self.workspace.detail.as_ref()))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            centered_workspace(ui, 1380., |ui| {
-                                ui.add_space(12.);
-                                match self.tab {
-                                    Tab::Benchmark => self.test_screen(ui, p),
-                                    Tab::Profiles => self.settings_screen(ui, p),
-                                    Tab::About => self.about_screen(ui, p),
-                                    Tab::Results => self.library_screen(ui, p),
-                                    Tab::Reports => self.reports_screen(ui, p),
-                                    Tab::Compare => self.compare_screen(ui, p),
-                                    Tab::Detail => self.detail_screen(ui, p),
-                                }
-                                ui.add_space(24.);
-                            });
-                        });
-                });
             });
         self.report_dialog(ctx, p);
     }
@@ -691,9 +699,9 @@ impl CompanionApp {
         }
         let running = self.runner.as_ref().is_some_and(SeriesRunner::is_running);
         let active = running || self.queue_running || self.queue_waiting_idle;
-        let (busy, waiting, load) = match self.idle_monitor.latest() {
-            Some(Ok(s)) => (
-                !evaluate_idle(&s, &self.idle_args()).0,
+        let (busy, waiting, load) = match self.host_load() {
+            Some(Ok((s, busy))) => (
+                busy,
                 false,
                 format!(
                     "Background load   CPU {:.0}%   GPU {}",

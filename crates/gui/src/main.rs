@@ -23,6 +23,8 @@
 //! runtime counter/sampling or GUI launch error.
 
 mod app_state;
+#[cfg(any(windows, test))]
+mod calm;
 #[cfg(windows)]
 mod gui_app;
 #[cfg(windows)]

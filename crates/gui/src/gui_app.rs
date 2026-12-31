@@ -48,7 +48,8 @@ use crate::results::{
     ComparisonPreview, ReportOutcome, SeriesRow, compare_selected_settings,
     generate_report_for_folders, scan_results_dir, verify_folder_detail,
 };
-use crate::{CheckIdleArgs, IdleReading, evaluate_idle};
+use crate::calm::Recent;
+use crate::{CheckIdleArgs, IdleReading};
 
 const URL_FLUXER: &str = "https://fluxer.fixafail.dev/";
 const URL_VIRAGE_REPO: &str = "https://github.com/VIrage-bench/VIrage";
@@ -181,7 +182,7 @@ impl QueueJob {
 struct LiveIdleMonitor {
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
-    latest: Arc<Mutex<Option<Result<IdleReading, String>>>>,
+    recent: Arc<Mutex<Recent>>,
     join: Option<thread::JoinHandle<()>>,
 }
 
@@ -189,16 +190,23 @@ impl LiveIdleMonitor {
     fn start() -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
-        let latest = Arc::new(Mutex::new(None));
+        let recent = Arc::new(Mutex::new(Recent::default()));
         let stop_bg = Arc::clone(&stop);
         let paused_bg = Arc::clone(&paused);
-        let latest_bg = Arc::clone(&latest);
+        let recent_bg = Arc::clone(&recent);
         let join = thread::spawn(move || {
             let mut sampler = HostSampler::new(Vec::new(), Vec::new());
+            let mut after_pause = false;
             while !stop_bg.load(Ordering::Relaxed) {
                 if paused_bg.load(Ordering::Relaxed) {
+                    after_pause = true;
                     thread::sleep(Duration::from_millis(200));
                     continue;
+                }
+                // The first reading covers the time since the last one, so
+                // after a test it would hold the game's own load.
+                if std::mem::take(&mut after_pause) {
+                    let _ = sampler.sample();
                 }
                 for _ in 0..10 {
                     if stop_bg.load(Ordering::Relaxed) || paused_bg.load(Ordering::Relaxed) {
@@ -210,31 +218,50 @@ impl LiveIdleMonitor {
                     continue;
                 }
                 let reading = sampler.sample().map(IdleReading::from);
-                if let Ok(mut guard) = latest_bg.lock() {
-                    *guard = Some(reading);
+                if paused_bg.load(Ordering::Relaxed) {
+                    continue;
+                }
+                if let Ok(mut guard) = recent_bg.lock() {
+                    guard.push(reading);
                 }
             }
         });
         Self {
             stop,
             paused,
-            latest,
+            recent,
             join: Some(join),
         }
     }
 
+    /// Readings from before a pause say nothing about the time after it.
     fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::Relaxed);
+        if self.paused.swap(paused, Ordering::Relaxed) && !paused {
+            self.clear_latest();
+        }
     }
 
     fn clear_latest(&self) {
-        if let Ok(mut guard) = self.latest.lock() {
-            *guard = None;
+        if let Ok(mut guard) = self.recent.lock() {
+            guard.clear();
         }
     }
 
     fn latest(&self) -> Option<Result<IdleReading, String>> {
-        self.latest.lock().ok().and_then(|g| g.clone())
+        self.recent.lock().ok().and_then(|g| g.latest())
+    }
+}
+
+#[cfg(test)]
+impl LiveIdleMonitor {
+    /// Replaces what the thread measured.
+    fn feed(&self, readings: Vec<Result<IdleReading, String>>) {
+        self.set_paused(true);
+        let mut guard = self.recent.lock().unwrap();
+        guard.clear();
+        for r in readings {
+            guard.push(r);
+        }
     }
 }
 
@@ -296,6 +323,8 @@ struct CompanionApp {
     queue_waiting_idle: bool,
     // Live host telemetry
     idle_monitor: LiveIdleMonitor,
+    /// The verdict shown last, so it only changes on a clear difference.
+    host_busy: crate::calm::Verdict,
     // Results & A/B compare
     results: Vec<SeriesRow>,
     show_csv_matrix: bool,
@@ -392,6 +421,7 @@ impl CompanionApp {
             queue_running: false,
             queue_waiting_idle: false,
             idle_monitor: LiveIdleMonitor::start(),
+            host_busy: crate::calm::Verdict::default(),
             results: Vec::new(),
             show_csv_matrix: true,
             external_folder_input: String::new(),
@@ -806,6 +836,16 @@ impl CompanionApp {
         }
     }
 
+    /// The averaged background load and whether the PC counts as busy: one
+    /// answer for the display, the start button and the queue.
+    fn host_load(&mut self) -> Option<Result<(IdleReading, bool), String>> {
+        let args = self.idle_args();
+        Some(self.idle_monitor.latest()?.map(|sample| {
+            let busy = self.host_busy.update(&sample, &args, std::time::Instant::now());
+            (sample, busy)
+        }))
+    }
+
     fn enqueue_current(&mut self) {
         let Some(profile) = self.config.active_profile().cloned() else {
             self.set_err("No active profile selected");
@@ -921,6 +961,7 @@ impl CompanionApp {
     }
 
     fn handle_runner_completion(&mut self) {
+        self.host_busy = crate::calm::Verdict::default();
         let snap = self.runner.as_ref().map(SeriesRunner::snapshot);
         let was_cancelled = snap.as_ref().is_some_and(|s| s.cancelled);
         let finished_ok = snap.as_ref().and_then(|s| s.finished_ok).unwrap_or(false);
@@ -1882,33 +1923,30 @@ impl CompanionApp {
         let mut host_is_busy = false;
         let mut idle_waiting = false;
 
+        let latest = if is_running { None } else { self.host_load() };
         card_frame(p).show(ui, |ui| {
-                    let latest = if is_running {
-                        None
-                    } else {
-                        self.idle_monitor.latest()
-                    };
-
-                    let (pill_text, pill_tone) = if is_running {
-                        ("PAUSED · BENCHMARKING", Tone::Accent)
+                    // Every state draws the same lines at the same height:
+                    // nothing below may move when the load changes.
+                    let (pill_text, pill_tone, line, line_tone) = if is_running {
+                        ("PAUSED · BENCHMARKING", Tone::Accent, "Paused during the test, so it costs the game nothing.".to_owned(), Tone::Accent)
                     } else {
                         match &latest {
                             None => {
                                 host_is_busy = true;
                                 idle_waiting = true;
-                                ("SAMPLING...", Tone::Neutral)
+                                ("SAMPLING...", Tone::Neutral, "Measuring the background load.".to_owned(), Tone::Neutral)
                             }
-                            Some(Err(_)) => {
+                            Some(Err(e)) => {
                                 host_is_busy = true;
-                                ("COUNTER ERROR", Tone::Warning)
+                                ("COUNTER ERROR", Tone::Warning, format!("Counter error: {e}"), Tone::Warning)
                             }
-                            Some(Ok(sample)) => {
-                                let (idle, _) = evaluate_idle(sample, &idle_args);
-                                host_is_busy = !idle;
-                                if idle {
-                                    ("IDLE · READY", Tone::Success)
+                            Some(Ok((sample, busy))) => {
+                                host_is_busy = *busy;
+                                let line = crate::calm::verdict_line(sample, &idle_args, *busy);
+                                if *busy {
+                                    ("HOST BUSY", Tone::Danger, line, Tone::Danger)
                                 } else {
-                                    ("HOST BUSY", Tone::Danger)
+                                    ("IDLE · READY", Tone::Success, line, Tone::Success)
                                 }
                             }
                         }
@@ -1924,154 +1962,79 @@ impl CompanionApp {
                                 ui,
                                 p,
                                 "Background Load & Privacy",
-                                "Heavy background apps distort 1% low FPS. This gauge checks numeric Windows CPU/GPU/RAM counters only (no app names are ever read) and pauses completely while a benchmark runs.",
+                                "Heavy background apps distort 1% low FPS. This gauge checks numeric Windows CPU/GPU/RAM counters only (no app names are ever read), shows the average of the last 5 seconds, and pauses completely while a benchmark runs.",
                             );
                             pill_badge(ui, p, pill_text, pill_tone, true);
                         },
                     );
 
-                    if is_running {
-                        callout_frame(p, Tone::Accent).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(
-                                RichText::new(
-                                    "Host counter sampling is paused while the benchmark runs to guarantee zero measurement overhead.",
-                                )
-                                .font(font_regular(12.2))
-                                .color(p.text_secondary),
-                            );
-                        });
-                    } else {
-                        match latest {
-                            None => {
-                                meter_bar(ui, p, "Background CPU", "sampling...", None, None, p.accent);
-                                ui.add_space(6.0);
-                                meter_bar(ui, p, "Background GPU", "sampling...", None, None, p.accent);
-                                ui.add_space(6.0);
-                                meter_bar(ui, p, "Available Memory", "sampling...", None, None, p.accent);
-                            }
-                            Some(Err(e)) => {
-                                callout_frame(p, Tone::Warning).show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.label(
-                                        RichText::new(format!("Counter error: {e}"))
-                                            .font(font_mono(12.0))
-                                            .color(p.amber),
-                                    );
-                                });
-                            }
-                            Some(Ok(sample)) => {
-                                let (idle, reasons) = evaluate_idle(&sample, &idle_args);
-                                if !idle && !reasons.is_empty() {
-                                    callout_frame(p, Tone::Danger).show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new(format!("Threshold exceeded: {}", reasons.join(", ")))
-                                                .font(font_semibold(12.0))
-                                                .color(p.rose),
-                                        );
-                                    });
-                                    ui.add_space(8.0);
-                                }
+                    callout_frame(p, line_tone).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&line).font(font_semibold(12.0)).color(line_tone.colors(p).0),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&line);
+                    });
+                    ui.add_space(8.0);
 
-                                let cpu_col = if sample.background_cpu_pct > idle_args.max_cpu_pct {
-                                    p.rose
-                                } else if sample.background_cpu_pct > idle_args.max_cpu_pct * 0.75 {
-                                    p.amber
-                                } else {
-                                    p.emerald
-                                };
-                                meter_bar(
-                                    ui,
-                                    p,
-                                    "Background CPU",
-                                    &format!(
-                                        "{:.1}%  (limit {:.1}%)",
-                                        sample.background_cpu_pct, idle_args.max_cpu_pct
-                                    ),
-                                    Some((sample.background_cpu_pct / 100.0) as f32),
-                                    Some((idle_args.max_cpu_pct / 100.0) as f32),
-                                    cpu_col,
-                                );
-
-                                ui.add_space(7.0);
-
-                                let (gpu_txt, gpu_frac, gpu_col) = match sample.background_gpu_pct {
-                                    Some(v) => {
-                                        let col = if v > idle_args.max_gpu_pct {
-                                            p.rose
-                                        } else if v > idle_args.max_gpu_pct * 0.75 {
-                                            p.amber
-                                        } else {
-                                            p.emerald
-                                        };
-                                        (
-                                            format!("{v:.1}%  (limit {:.1}%)", idle_args.max_gpu_pct),
-                                            Some((v / 100.0) as f32),
-                                            col,
-                                        )
-                                    }
-                                    None => (sample.gpu_status.clone(), None, p.text_dim),
-                                };
-                                meter_bar(
-                                    ui,
-                                    p,
-                                    "Background GPU",
-                                    &gpu_txt,
-                                    gpu_frac,
-                                    Some((idle_args.max_gpu_pct / 100.0) as f32),
-                                    gpu_col,
-                                );
-
-                                ui.add_space(7.0);
-
-                                let used_frac = if sample.ram_total_mib > 0.0 {
-                                    Some(
-                                        ((sample.ram_total_mib - sample.ram_available_mib)
-                                            / sample.ram_total_mib)
-                                            as f32,
-                                    )
-                                } else {
-                                    None
-                                };
-                                let ram_col = if sample.ram_available_mib < idle_args.min_ram_mib {
-                                    p.rose
-                                } else {
-                                    p.accent
-                                };
-                                meter_bar(
-                                    ui,
-                                    p,
-                                    "Memory Usage",
-                                    &format!(
-                                        "{:.1} GiB free / {:.1} GiB total",
-                                        sample.ram_available_mib / 1024.0,
-                                        sample.ram_total_mib / 1024.0
-                                    ),
-                                    used_frac,
-                                    None,
-                                    ram_col,
-                                );
-
-                                ui.add_space(8.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let vram_txt = sample.vram_other_mib.map_or_else(
-                                        || format!("BG VRAM: {}", sample.vram_status),
-                                        |v| format!("BG VRAM: {v:.0} MiB"),
-                                    );
-                                    pill_badge(ui, p, &vram_txt, Tone::Neutral, false);
-                                    pill_badge(
-                                        ui,
-                                        p,
-                                        &format!("{} processes", sample.process_count),
-                                        Tone::Neutral,
-                                        false,
-                                    );
-                                });
-                            }
+                    let sample = match &latest {
+                        Some(Ok((s, _))) => Some(s),
+                        _ => None,
+                    };
+                    let level = |v: f64, limit: f64| {
+                        if v > limit {
+                            p.rose
+                        } else if v > limit * 0.75 {
+                            p.amber
+                        } else {
+                            p.emerald
                         }
+                    };
+                    for (label, value, limit) in [
+                        ("Background CPU", sample.map(|s| s.background_cpu_pct), idle_args.max_cpu_pct),
+                        ("Background GPU", sample.and_then(|s| s.background_gpu_pct), idle_args.max_gpu_pct),
+                    ] {
+                        let text = match value {
+                            Some(v) => format!("{v:>5.1}%  (limit {limit:.1}%)"),
+                            None if sample.is_some() => "not available".to_owned(),
+                            None => "—".to_owned(),
+                        };
+                        meter_bar(
+                            ui,
+                            p,
+                            label,
+                            &text,
+                            value.map(|v| (v / 100.0) as f32),
+                            Some((limit / 100.0) as f32),
+                            value.map_or(p.text_dim, |v| level(v, limit)),
+                        );
+                        ui.add_space(7.0);
                     }
+                    meter_bar(
+                        ui,
+                        p,
+                        "Memory Usage",
+                        &sample.map_or("—".to_owned(), |s| {
+                            format!("{:.1} GiB free / {:.1} GiB total", s.ram_available_mib / 1024.0, s.ram_total_mib / 1024.0)
+                        }),
+                        sample
+                            .filter(|s| s.ram_total_mib > 0.0)
+                            .map(|s| ((s.ram_total_mib - s.ram_available_mib) / s.ram_total_mib) as f32),
+                        None,
+                        if sample.is_some_and(|s| s.ram_available_mib < idle_args.min_ram_mib) { p.rose } else { p.accent },
+                    );
+                    ui.add_space(8.0);
+                    let rest = sample.map_or("Video memory of other programs: —".to_owned(), |s| {
+                        let vram = s.vram_other_mib.map_or("not available".to_owned(), |v| format!("{v:.0} MiB"));
+                        format!("Video memory of other programs: {vram}  ·  {} processes", s.process_count)
+                    });
+                    ui.add(
+                        egui::Label::new(RichText::new(&rest).font(font_regular(12.0)).color(p.text_secondary)).truncate(),
+                    )
+                    .on_hover_text(&rest);
 
                     hairline(ui, p);
 
@@ -2244,24 +2207,27 @@ impl CompanionApp {
                         },
                     );
 
-                    if self.queue.iter().any(|job| {
-                        job.status == QueueStatus::Pending && job.settings.proof_screenshots
-                    }) {
+                    // For every job of the list, so it does not vanish when the
+                    // last one starts.
+                    if self.queue.iter().any(|job| job.settings.proof_screenshots) {
                         screenshot_notice(ui, p, SCREENSHOT_REMINDER);
                     }
-                    if self.queue_waiting_idle {
-                        callout_frame(p, Tone::Accent).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(
-                                RichText::new(
-                                    "Queue paused between jobs: waiting for host CPU/GPU to drop below idle limits...",
-                                )
-                                .font(font_semibold(12.0))
-                                .color(p.accent),
-                            );
-                        });
-                        ui.add_space(6.0);
-                    }
+                    // One line in every state: the list below keeps its place.
+                    let (state, tone) = if self.queue_waiting_idle {
+                        ("The queue is waiting until the background load is below your limits.", Tone::Accent)
+                    } else if self.queue_running {
+                        ("The queue is running.", Tone::Accent)
+                    } else {
+                        ("The queue is not running.", Tone::Neutral)
+                    };
+                    callout_frame(p, tone).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(RichText::new(state).font(font_semibold(12.0)).color(tone.colors(p).0)).truncate(),
+                        )
+                        .on_hover_text(state);
+                    });
+                    ui.add_space(6.0);
 
                     if self.queue.is_empty() {
                         well_frame(p).show(ui, |ui| {
@@ -3166,16 +3132,13 @@ impl eframe::App for CompanionApp {
         }
 
         // If waiting between queued jobs for host idle, check the latest fresh counter reading.
-        if self.queue_waiting_idle && !is_running {
-            let idle_args = self.idle_args();
-            if let Some(Ok(sample)) = self.idle_monitor.latest() {
-                let (idle, _) = evaluate_idle(&sample, &idle_args);
-                if idle {
-                    self.queue_waiting_idle = false;
-                    self.start_next_queued_job();
-                    is_running = self.runner.as_ref().is_some_and(SeriesRunner::is_running);
-                }
-            }
+        if self.queue_waiting_idle
+            && !is_running
+            && let Some(Ok((_, false))) = self.host_load()
+        {
+            self.queue_waiting_idle = false;
+            self.start_next_queued_job();
+            is_running = self.runner.as_ref().is_some_and(SeriesRunner::is_running);
         }
 
         // Pause PDH sampling while a benchmark series is running so we add zero

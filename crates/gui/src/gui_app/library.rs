@@ -542,6 +542,65 @@ mod interaction {
         app
     }
 
+    /// The load of the PC changes every second. Nothing on the Test page may
+    /// change its place because of that, nor when a short message comes up.
+    #[test]
+    fn the_test_page_stands_still_while_the_background_load_changes() {
+        use crate::calm::tests::reading;
+        let root = super::tests::Temp::new("calm");
+        let ctx = egui::Context::default();
+        let mut app = build_library(&ctx, &root, 2);
+        app.tab = Tab::Benchmark;
+        app.workspace.queue_open = true;
+        app.workspace.builds = [0].into_iter().collect();
+        let error = || Err("PDH query failed with a long text ".repeat(8));
+        let busy_calm = |app: &mut CompanionApp, busy: f64| {
+            app.idle_monitor.feed(vec![Ok(reading(busy, Some(busy / 2.)))]);
+        };
+        for ready in [false, true] {
+            for width in [560., 720., 900., 1500.] {
+                let size = Vec2::new(width, 3000.);
+                // Text without digits, so a value itself may change.
+                let places = |app: &mut CompanionApp| {
+                    if ready {
+                        // A build that is set up shows the load beside Start test.
+                        let profile = app.config.profiles[0].clone();
+                        app.workspace.plans =
+                            vec![(profile, app.config.settings.clone(), app.config.results_root.clone(), Ok(()))];
+                    }
+                    render_at_size(&ctx, app, size, vec![]);
+                    render_at_size(&ctx, app, size, vec![])
+                };
+                busy_calm(&mut app, 2.);
+                let calm = places(&mut app);
+                let y = |parts: &[(String, Pos2)], label: &str| {
+                    parts.iter().find(|(s, _)| s == label).unwrap_or_else(|| panic!("no {label} at {width}: {parts:?}")).1.y
+                };
+                let labels = ["Background CPU", "Background GPU", "Memory Usage", "Max CPU:", "What will run", "Test queue", "Choose what to test"];
+                let check = |app: &mut CompanionApp, state: &str| {
+                    let now = places(app);
+                    for l in labels {
+                        assert_eq!(y(&now, l), y(&calm, l), "{l} moved: {state}, width {width}");
+                    }
+                    now
+                };
+                busy_calm(&mut app, 95.);
+                let now = check(&mut app, "busy");
+                assert!(now.iter().any(|(s, _)| s.starts_with("Over your limits")), "{now:?}");
+                app.idle_monitor.feed(vec![Ok(reading(3., None))]);
+                check(&mut app, "no GPU counter");
+                app.idle_monitor.feed(vec![error(), error(), error()]);
+                check(&mut app, "counter error");
+                app.idle_monitor.feed(vec![]);
+                check(&mut app, "sampling");
+                app.set_ok("Saved");
+                let now = check(&mut app, "short message");
+                assert!(now.iter().any(|(s, _)| s == "Saved"));
+                app.workspace.toast = None;
+            }
+        }
+    }
+
     #[test]
     fn comparison_names_and_metrics_precede_the_settings_review() {
         let root = super::tests::Temp::new("same_build");
