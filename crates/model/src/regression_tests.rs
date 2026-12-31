@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::framegen::FrameGenCheck;
+use crate::platform::Platform;
 use crate::html;
 use crate::math::Vec3;
 use crate::report::tests::{fly, sample_frames, sample_report};
@@ -778,6 +779,33 @@ fn b06_the_schema_validates_every_kind_of_document() {
     let frames = sample_frames(60.0, false);
     fly(&mut nofg, &frames);
     let (_, nofg) = finish_run(&mut nofg, &frames, &c).unwrap();
+    // Flown on Linux: other sources, and what the kernel does not tell is null.
+    let mut linux = sample_report(2, 60.0, true);
+    linux.platform = Platform::Linux;
+    linux.telemetry.source = Platform::Linux.memory_source().into();
+    linux.frame_generation = FrameGenCheck::unavailable("presents are not counted on Linux");
+    let mut load = crate::background::tests::sample_load(1.0, None);
+    for s in load.samples.iter_mut().chain(&mut load.baseline) {
+        s.process_count = None;
+    }
+    linux.background = Some(load);
+    let frames = sample_frames(60.0, false);
+    fly(&mut linux, &frames);
+    let (linux_csv, linux) = finish_run(&mut linux, &frames, &c).unwrap();
+    assert_eq!(linux["background"]["background_process_count"], Value::Null);
+    // The verifier compares it with the texts of its own system, wherever the
+    // verifier itself runs, and does not take the other system's.
+    let verify = |d: &Value| verify_run(&run_inputs(&d.to_string(), Some(linux_csv.as_bytes()), None));
+    let v = verify(&linux);
+    assert!(v.passed() && check(&v, "constants").iter().all(|c| c.ok == Some(true)), "{}", v.to_text());
+    let mut renamed = linux.clone();
+    renamed["measurement"].as_object_mut().unwrap().remove("platform");
+    let mut unknown = linux.clone();
+    unknown["measurement"]["platform"] = json!("beos");
+    for mut d in [renamed, unknown] {
+        rehash(&mut d);
+        assert!(failed(&verify(&d)).contains(&"constants"));
+    }
     // Written before Windows' own CPU load, or only `dwm`, was recorded.
     let [_, before_dwm, before_windows] = crate::background::COLUMN_COUNTS.map(|n| {
         let mut d = started.clone();
@@ -790,6 +818,7 @@ fn b06_the_schema_validates_every_kind_of_document() {
         ("skipped", &skipped),
         ("prewarm_only", &pre),
         ("fg_unavailable", &nofg),
+        ("linux", &linux),
         ("before_dwm", &before_dwm),
         ("before_windows", &before_windows),
     ] {

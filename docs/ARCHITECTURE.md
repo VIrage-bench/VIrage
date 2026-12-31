@@ -55,7 +55,8 @@ Unwinding stays enabled because every hook callback catches panics with
 | Crate | Output | Content |
 |---|---|---|
 | `crates/model` | library | Routes (`route.rs`), INI (`config.rs`), frame statistics (`stats.rs`, `analysis.rs`), run and series documents (`report.rs`, `series.rs`), the invalid reasons (`reasons.rs`), frame-generation and background-load records (`framegen.rs`, `background.rs`), game settings, presets and the seal (`settings.rs`), integrity verification (`verify.rs`), the run files of a series folder (`folder.rs`), privacy redaction (`privacy.rs`), offline HTML report (`html.rs`) |
-| `crates/asi` | `virage.dll`, shipped as `VIrage.asi` | Everything that runs inside the title process |
+| `crates/asi` | `virage.dll`, shipped as `VIrage.asi`; a library on Linux | Everything that runs inside the title process. `entry.rs`, `hook.rs`, `boot.rs` and the overlay are Windows only; `linux/` is what a native Linux port's mod starts instead |
+| `crates/pengvin` | `libvirage_pengvin.so` | VIrage as a mod of PengVIn, a native Linux port. Not a workspace member: it has its own lock file ([README](../crates/pengvin/README.md)) |
 | `crates/gui` | `VIrage-App.exe` | Native Windows companion GUI and cross-platform CLI (`verify`, `report`, `check-ini`, `check-idle`, `resolve-track`) |
 
 ## 4. Loading
@@ -316,7 +317,10 @@ that session ends after the series, so no story loses its introduction.
 The worker waits for the live world and the end of the skip, then for the
 settle time, and puts the outcome into the notes of every run of the
 series. Without that mode nothing is ended: every run that starts while
-either script runs gets a note. It says the run is not comparable with
+either script runs gets a note. A native Linux port has no
+`exit_after_run`: a port that started the title on a save nobody plays asks
+for the same wait and skip (`linux::request_automatic`), reads the exit code
+(`linux::automatic`) and closes the title itself. The note says the run is not comparable with
 runs without the introduction and, in a player flight, that the
 introduction can take the player over.
 
@@ -338,6 +342,17 @@ triggered in the reference's logs (known limit, `docs/AUDIT.md`).
 | background load | other processes' CPU, RAM, VRAM and GPU engine load, 1 s grid, plus a 1 s baseline before the run (see below) |
 | game settings | the title's settings manager, read only, at the start and at the end of the measurement (see below) |
 | system | OS build, CPU, cores, RAM, every hardware GPU with its exact driver version (registry, DXGI) |
+
+The table and the sections below describe Windows. On Linux memory and
+background load come from `/proc`, frame generation from the port's own total
+of pictures sent to the screen (read at every title frame; the difference
+between the two edges of the measured window counts), and video memory and GPU
+load are recorded as unavailable. A port that changes settings code itself
+names those changes exactly (`title::PortPatch`): such a site is recorded as
+`changed by the port as known` and keeps the settings reader on. A run
+document names its system in `measurement.platform` (absent on Windows) and
+carries that system's `definitions`; the verifier compares it with those, on
+any system.
 
 **Frame generation without a hook.** `dxgi.dll` logs `Present_Start`
 (event 42) and `PresentMultiplaneOverlay_Start` (event 55) for every

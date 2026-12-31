@@ -408,7 +408,7 @@
               }
             }
           },
-          "description": "every verified code site with its state (ok, bytes differ, hooked by another tool, unreadable); names starting with settings: belong to the settings reader, names starting with startup: to the harness start-up skip"
+          "description": "every verified code site with its state (ok, changed by the port as known, bytes differ, hooked by another tool, unreadable); names starting with settings: belong to the settings reader, names starting with startup: to the harness start-up skip"
         }
       }
     },
@@ -474,7 +474,7 @@
               },
               "driver_version": {
                 "type": "string",
-                "description": "Windows driver version a.b.c.d of the user-mode driver (empty if unknown)"
+                "description": "Windows driver version a.b.c.d of the user-mode driver; on Linux the kernel driver and its version (empty if unknown)"
               },
               "driver_version_vendor": {
                 "type": [
@@ -484,7 +484,8 @@
                 "description": "NVIDIA's own driver number (e.g. 552.22), null for other vendors"
               },
               "dedicated_vram_mb": {
-                "type": "integer"
+                "type": "integer",
+                "description": "Linux: 0 when the driver does not tell it"
               },
               "shared_memory_mb": {
                 "type": "integer"
@@ -565,8 +566,17 @@
           "const": true
         },
         "frame_generation_check": {
-          "const": "etw_dxgi_present_events",
+          "enum": [
+            "etw_dxgi_present_events",
+            "port_picture_count"
+          ],
           "description": "how the frame-generation check counts (see frame_generation)"
+        },
+        "platform": {
+          "enum": [
+            "linux"
+          ],
+          "description": "the system the title ran on when it is not Windows; absent = Windows. definitions says how that system's numbers are read"
         }
       }
     },
@@ -894,11 +904,11 @@
     },
     "process_ram_peak_mb": {
       "$ref": "#/$defs/mb",
-      "description": "max of the sampled working set"
+      "description": "max of the sampled working set (Linux: resident memory)"
     },
     "commit_peak_mb": {
       "$ref": "#/$defs/mb",
-      "description": "max of the sampled private commit"
+      "description": "max of the sampled private commit (Linux: the process's own memory in RAM or swapped out, not comparable with Windows' commit)"
     },
     "telemetry": {
       "type": "object",
@@ -917,8 +927,10 @@
           "enum": [
             "dxgi+psapi",
             "psapi",
+            "procfs",
             ""
-          ]
+          ],
+          "description": "dxgi+psapi or psapi (no usable adapter) on Windows, procfs on Linux; empty = not sampled"
         },
         "interval_s": {
           "type": "number"
@@ -979,11 +991,15 @@
       ],
       "properties": {
         "method": {
-          "const": "etw_dxgi_present_events"
+          "enum": [
+            "etw_dxgi_present_events",
+            "port_picture_count"
+          ],
+          "description": "port_picture_count = the port's own total of the pictures it sent to the screen (Linux)"
         },
         "status": {
           "type": "string",
-          "description": "ok, or unavailable: <why> (no ETW rights, events lost, no presents seen, not measured)"
+          "description": "ok, or unavailable: <why> (no ETW rights, events lost, no presents seen, a port that does not count, not measured)"
         },
         "presented_frames": {
           "type": [
@@ -991,14 +1007,15 @@
             "null"
           ],
           "minimum": 0,
-          "description": "presents of the busiest swap chain in (measure_start, measure_end]"
+          "description": "presents of the busiest swap chain in (measure_start, measure_end]; on Linux the pictures the port sent to the screen in it"
         },
         "swap_chains": {
           "type": [
             "integer",
             "null"
           ],
-          "minimum": 0
+          "minimum": 0,
+          "description": "swap chains that presented in the window; null on Linux, where the port's total does not tell them apart"
         },
         "title_frames": {
           "type": [
@@ -1103,7 +1120,7 @@
             "null"
           ],
           "minimum": 0,
-          "description": "peak count of other processes (count only)"
+          "description": "peak count of other processes (count only); on Linux without the kernel's own threads, null when it does not list them"
         },
         "background_process_count_avg": {
           "type": [

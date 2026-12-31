@@ -1694,7 +1694,7 @@ pub(crate) mod tests {
     fn run_doc(file: &str, rec: &SettingsRecord, fg: FrameGenCheck) -> (String, Value) {
         let mut f = facts(Preset::Custom);
         f.frame_generation = fg.clone();
-        (file.to_owned(), json!({ "settings": rec.to_json(&f), "frame_generation": fg.to_json() }))
+        (file.to_owned(), json!({ "settings": rec.to_json(&f), "frame_generation": fg.to_json(Default::default()) }))
     }
 
     #[test]

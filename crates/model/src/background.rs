@@ -60,7 +60,7 @@ pub const ELEVATED: &str = "ELEVATED_BACKGROUND_LOAD";
 pub struct Sample {
     /// Seconds since the start of the measurement (negative: baseline).
     pub t_s: f64,
-    pub process_count: u32,
+    pub process_count: Option<u32>,
     pub ram_other_mib: f64,
     pub ram_game_mib: f64,
     pub ram_available_mib: f64,
@@ -127,7 +127,7 @@ impl Sample {
     pub fn row(&self) -> Row {
         [
             Some(round(self.t_s, 3)),
-            Some(f64::from(self.process_count)),
+            self.process_count.map(f64::from),
             Some(round(self.ram_other_mib, 1)),
             Some(round(self.ram_game_mib, 1)),
             Some(round(self.ram_available_mib, 1)),
@@ -524,7 +524,7 @@ pub(crate) mod tests {
             gpu_status: "ok".into(),
             baseline: Some(Sample {
                 t_s: -1.0,
-                process_count: 210,
+                process_count: Some(210),
                 ram_other_mib: 9000.0,
                 ram_game_mib: 2000.0,
                 ram_available_mib: 20_000.0,
@@ -541,7 +541,7 @@ pub(crate) mod tests {
             samples: (0..60)
                 .map(|i| Sample {
                     t_s: f64::from(i),
-                    process_count: 210 + (i % 3) as u32,
+                    process_count: Some(210 + (i % 3) as u32),
                     ram_other_mib: 9000.0 + f64::from(i),
                     ram_game_mib: 7000.0 + f64::from(i) * 2.0,
                     ram_available_mib: 15_000.0 - f64::from(i),

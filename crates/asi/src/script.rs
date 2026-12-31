@@ -37,9 +37,11 @@ fn run_name(kind: Option<RunKind>) -> String {
 /// kind of flight, and it can take a carried player over.
 fn intro_note(running: &[&str], player_flight: bool) -> String {
     format!(
-        "the title's story introduction is running ({}): the title renders a much lighter scene while it runs, so this run is not comparable with runs without it{} (VIrage ends it only in harness mode with exit)",
+        "the title's story introduction is running ({}): the title renders a much lighter scene while it runs, so this run is not comparable with runs without it{}{}",
         running.join(", "),
-        if player_flight { ", and it can take the player over during this player flight" } else { "" }
+        if player_flight { ", and it can take the player over during this player flight" } else { "" },
+        // A native port has no such mode.
+        if cfg!(windows) { " (VIrage ends it only in harness mode with exit)" } else { "" }
     )
 }
 

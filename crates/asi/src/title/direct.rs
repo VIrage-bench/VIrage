@@ -95,3 +95,41 @@ pub const PROLOGUE_SCRIPTS: [u32; 5] = [
     0xCBC14F15, // compoundpttyabandonedcommunitycenter
     0x71BD9CF7, // started with introprologue
 ];
+
+/// What all patches together leave out, for the notes of every run.
+pub(crate) const SKIPPED: &str = "front-end, prologue, fade-outs, save loading/writes and HUD skipped";
+
+/// The function [`START_SCRIPT_WRITER`] publishes in an unchanged title.
+pub(crate) fn start_script(base: usize) -> Option<usize> {
+    let site = START_SCRIPT_WRITER;
+    let disp = i32::from_le_bytes(site.bytes[3..].try_into().expect("lea rdx,[rip+disp32]"));
+    base.checked_add(site.rva + site.bytes.len())?.checked_add_signed(disp as isize)
+}
+
+/// [`START_SCRIPT_WRITER`] publishing `stub` instead; `None` out of reach.
+pub(crate) fn redirected_writer(base: usize, stub: usize) -> Option<[u8; 7]> {
+    let site = START_SCRIPT_WRITER;
+    let mut lea: [u8; 7] = site.bytes.try_into().expect("lea rdx,[rip+disp32]");
+    let next = base.checked_add(site.rva + lea.len())?;
+    let disp = i32::try_from(stub as i128 - next as i128).ok()?;
+    lea[3..].copy_from_slice(&disp.to_le_bytes());
+    Some(lea)
+}
+
+/// The code between [`START_SCRIPT_WRITER`]'s readers and `original`.
+// Windows x64: compare the low 32 bits of the name (ECX). Return thread
+// id zero for refused starts. Tail-jump with all arguments and stack intact.
+pub(crate) fn script_filter(original: usize) -> Vec<u8> {
+    let mut code = Vec::new();
+    for (i, hash) in PROLOGUE_SCRIPTS.iter().enumerate() {
+        code.extend([0x81, 0xF9]); // cmp ecx, imm32
+        code.extend(hash.to_le_bytes());
+        let remaining = PROLOGUE_SCRIPTS.len() - i - 1;
+        code.extend([0x74, (remaining * 8 + 12) as u8]); // je refused
+    }
+    code.extend([0x48, 0xB8]); // mov rax, original
+    code.extend(original.to_le_bytes());
+    code.extend([0xFF, 0xE0]); // jmp rax
+    code.extend([0x31, 0xC0, 0xC3]); // refused: xor eax,eax; ret
+    code
+}

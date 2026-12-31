@@ -142,7 +142,7 @@ impl BootPatcher for DirectBoot {
         Ok(BootOutcome {
             patches_applied: applied,
             note: if file_saves {
-                "front-end, prologue, fade-outs, save loading/writes and HUD skipped".into()
+                direct::SKIPPED.into()
             } else {
                 "front-end, prologue, fade-outs, save loading and HUD skipped; the file helper is \
                  taken by another module, so the title's save writes stay on"
@@ -150,23 +150,6 @@ impl BootPatcher for DirectBoot {
             },
         })
     }
-}
-
-// Windows x64: compare the low 32 bits of the name (ECX). Return thread
-// id zero for refused starts. Tail-jump with all arguments and stack intact.
-fn script_filter(original: usize) -> Vec<u8> {
-    let mut code = Vec::new();
-    for (i, hash) in direct::PROLOGUE_SCRIPTS.iter().enumerate() {
-        code.extend([0x81, 0xF9]); // cmp ecx, imm32
-        code.extend(hash.to_le_bytes());
-        let remaining = direct::PROLOGUE_SCRIPTS.len() - i - 1;
-        code.extend([0x74, (remaining * 8 + 12) as u8]); // je refused
-    }
-    code.extend([0x48, 0xB8]); // mov rax, original
-    code.extend(original.to_le_bytes());
-    code.extend([0xFF, 0xE0]); // jmp rax
-    code.extend([0x31, 0xC0, 0xC3]); // refused: xor eax,eax; ret
-    code
 }
 
 enum AppliedOp {
@@ -288,14 +271,10 @@ impl<'a> PatchContext<'a> {
             return Err("start script writer requires the mapped callback or the entry gate".into());
         }
         let site = direct::START_SCRIPT_WRITER;
-        let mut lea: [u8; 7] = site.bytes.try_into().expect("lea rdx,[rip+disp32]");
-        let next = self.base.checked_add(site.rva + lea.len()).ok_or("writer overflow")?;
-        let disp = i32::from_le_bytes(lea[3..].try_into().unwrap());
-        let original = next.checked_add_signed(disp as isize).ok_or("script target overflow")?;
-        let stub = self.alloc_exec_near(site.rva, &script_filter(original))?;
+        let original = direct::start_script(self.base).ok_or("script target overflow")?;
+        let stub = self.alloc_exec_near(site.rva, &direct::script_filter(original))?;
         self.applied.borrow_mut().push(AppliedOp::UnpublishedStub(stub));
-        let offset = i32::try_from(stub as i128 - next as i128).map_err(|_| "stub out of reach")?;
-        lea[3..].copy_from_slice(&offset.to_le_bytes());
+        let lea = direct::redirected_writer(self.base, stub).ok_or("stub out of reach")?;
         self.patch_code(site.rva, site.bytes, &lea)
     }
 

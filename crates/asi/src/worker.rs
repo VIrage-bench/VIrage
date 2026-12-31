@@ -24,7 +24,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use virage_model::scenario::{EnvKeyframe, EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
@@ -33,6 +33,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use virage_model::background::BackgroundLoad;
 use virage_model::config::{Config, RunKind, SHIPPED_INI};
 use virage_model::framegen::FrameGenCheck;
+use virage_model::platform::Platform;
 use virage_model::reasons;
 use virage_model::report::{
     BuildInfo, Integrity, OverlayRecord, QpcWindow, RouteInfo, RunReport, SnapshotEntry,
@@ -46,15 +47,21 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::background as bg;
+#[cfg(windows)]
 use crate::boot::{self, BootTiming};
 use crate::engine::{Engine, Phase, Plan, RestoreAck, RunResult};
 use crate::envlock::EnvTarget;
-use crate::image::{self, BuildCheck, Process};
+#[cfg(windows)]
+use crate::image::BuildCheck;
+use crate::image::{self, Process};
 use crate::presents::{PresentTrace, TraceError};
 use crate::runtime::{self, Runtime};
 use crate::settings::Reader;
-use crate::sysinfo::{self, Dxgi};
+#[cfg(windows)]
+use crate::sysinfo;
+use crate::sysinfo::Dxgi;
 use crate::telemetry::Sampler;
+#[cfg(any(windows, test))]
 use crate::title;
 use crate::{error, info, log, warn};
 
@@ -84,11 +91,15 @@ const PRESENT_COUNT_WAIT: Duration = Duration::from_secs(3);
 
 /// Lowers the calling thread below the title's threads (samplers, ETW
 /// consumer): they must never compete with the frames being measured.
+#[cfg(windows)]
 pub fn below_normal_priority() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
     // SAFETY: the pseudo handle of the calling thread.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
+
+#[cfg(target_os = "linux")]
+pub use crate::linux::below_normal_priority;
 
 /// Where the mod lives and writes.
 #[derive(Clone, Debug)]
@@ -100,6 +111,7 @@ pub struct Paths {
     pub host_exe: PathBuf,
 }
 
+#[cfg(windows)]
 fn module_file_name(h: windows_sys::Win32::Foundation::HMODULE) -> PathBuf {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
@@ -119,6 +131,7 @@ fn module_file_name(h: windows_sys::Win32::Foundation::HMODULE) -> PathBuf {
 impl Paths {
     /// Paths of the module containing this code (the `.asi`) and of the
     /// process executable. Long and Unicode paths are handled natively.
+    #[cfg(windows)]
     pub fn detect() -> Self {
         use windows_sys::Win32::System::LibraryLoader::{
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
@@ -163,7 +176,7 @@ pub fn file_name_of(p: &Path) -> String {
 pub fn shown_dir(dir: &Path, root: &Path) -> String {
     match dir.strip_prefix(root) {
         Ok(rel) => rel.display().to_string(),
-        Err(_) => format!("...\\{}", file_name_of(dir)),
+        Err(_) => format!("...{}{}", std::path::MAIN_SEPARATOR, file_name_of(dir)),
     }
 }
 
@@ -502,6 +515,8 @@ pub struct Context {
     pub dxgi: Option<Dxgi>,
     /// The settings reader, or why the build check left it off.
     pub settings: Result<Reader, String>,
+    /// Every series written so far: its folder and its summary.
+    pub written: Mutex<Vec<(PathBuf, Value)>>,
 }
 
 /// What a run measured besides its frames.
@@ -572,7 +587,7 @@ impl Context {
             self.config.max_streaming_pause_ms,
             max_frames,
         );
-        if self.config.proof_screenshots && kind != RunKind::Prewarm {
+        if cfg!(windows) && self.config.proof_screenshots && kind != RunKind::Prewarm {
             plan.snapshot_times_s = if self.route.route.static_camera {
                 vec![0.0]
             } else {
@@ -600,6 +615,7 @@ impl Context {
         let mut notes = self.notes.clone();
         notes.extend(result.notes.iter().cloned());
         RunReport {
+            platform: Platform::HOST,
             run_index: result.kind.index(),
             is_warmup_run: result.kind == RunKind::Prewarm,
             // The whole series' measured runs, also when the runner flies
@@ -825,7 +841,7 @@ fn sleep(d: Duration) {
     std::thread::sleep(d);
 }
 
-#[cfg(feature = "interactive")]
+#[cfg(all(windows, feature = "interactive"))]
 mod ui {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -865,7 +881,7 @@ mod ui {
     }
 
     /// Edge-triggered hotkey, only while the title window has the focus.
-    pub(super) struct Hotkey {
+    pub(crate) struct Hotkey {
         vk: u16,
         down: bool,
     }
@@ -989,6 +1005,11 @@ mod ui {
         overlay::ensure_hidden();
     }
 
+    /// The overlay is a window of its own: no message is in the title's frames.
+    pub(super) fn message_left() -> Duration {
+        Duration::ZERO
+    }
+
     /// After a failed setup the hotkey still answers: the failure sound, a log
     /// line and the overlay's failure panel, so a press is never silent.
     pub(super) fn inactive_loop(hotkey: &mut Hotkey, key_name: &str, beep_on: bool, why: &str) {
@@ -1099,7 +1120,10 @@ mod ui {
     }
 }
 
-#[cfg(not(feature = "interactive"))]
+#[cfg(target_os = "linux")]
+use crate::linux::ui;
+
+#[cfg(all(windows, not(feature = "interactive")))]
 mod ui {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -1110,7 +1134,7 @@ mod ui {
 
     use super::{Context, STOP, sleep};
 
-    pub(super) struct Hotkey;
+    pub(crate) struct Hotkey;
 
     impl Hotkey {
         pub(super) fn new(_vk: u16) -> Self {
@@ -1150,6 +1174,10 @@ mod ui {
 
     pub(super) fn ensure_overlay_hidden() {}
 
+    pub(super) fn message_left() -> Duration {
+        Duration::ZERO
+    }
+
     pub(super) fn inactive_loop(_hotkey: &mut Hotkey, _key_name: &str, _beep_on: bool, _why: &str) {}
 
     pub(super) fn sleep_answering(
@@ -1181,6 +1209,7 @@ mod ui {
     }
 }
 
+#[cfg(windows)]
 fn exit_process(code: u32) -> ! {
     // The port's own buffered writes, before the hard exit below (#98).
     match crate::pre_exit::run(code) {
@@ -1215,11 +1244,13 @@ fn exit_process(code: u32) -> ! {
 }
 
 /// Build without hotkey and overlay.
+#[cfg(windows)]
 const HEADLESS: bool = cfg!(not(feature = "interactive"));
 
 /// INI plus environment. The headless build takes `auto_start` from the
 /// environment only (#159): its DLL may stay in a port's mods folder, and
 /// whatever the INI says, a normal launch of the game is not a benchmark.
+#[cfg(windows)]
 fn with_environment(
     mut config: Config,
     headless: bool,
@@ -1238,6 +1269,7 @@ fn with_environment(
 ///
 /// Without `exit_after_run` there is no direct boot: the game would load the
 /// player's own save, run the story during the flight and may autosave (#159).
+#[cfg(windows)]
 fn standby_reason(config: &Config, headless: bool) -> Option<&'static str> {
     if !headless || boot::unattended(config) {
         return None;
@@ -1250,12 +1282,14 @@ fn standby_reason(config: &Config, headless: bool) -> Option<&'static str> {
 }
 
 /// [`standby_reason`] of this session.
+#[cfg(windows)]
 pub(crate) fn standby() -> Option<&'static str> {
     standby_reason(&session_config().0, HEADLESS)
 }
 
 /// The mapped callback can beat the worker. Both must see the same effective
 /// session even if the ini or environment changes during title mapping.
+#[cfg(windows)]
 pub(crate) fn session_config() -> &'static (Config, Vec<String>) {
     static SESSION: std::sync::OnceLock<(Config, Vec<String>)> = std::sync::OnceLock::new();
     SESSION.get_or_init(|| {
@@ -1272,6 +1306,7 @@ pub(crate) fn session_config() -> &'static (Config, Vec<String>) {
 }
 
 /// Entry of the worker thread.
+#[cfg(windows)]
 pub fn run() {
     // A gate set at load time (#131) fires on the title's start-up thread,
     // which suspends the other threads to patch: stay idle until it is done
@@ -1342,6 +1377,7 @@ pub fn run() {
     log::flush();
 }
 
+#[cfg(windows)]
 fn setup(
     paths: Paths,
     config: Config,
@@ -1621,83 +1657,151 @@ fn setup(
         notes,
         dxgi,
         settings,
+        written: Mutex::default(),
     };
     Ok((ctx, rt))
 }
 
-fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
-    let c = ctx.config.clone();
-    ui::set_session_view(ctx, &c);
-    if c.auto_start {
-        // Only a session that ends with its series loses the title's story
-        // introduction (see `crate::startup`).
-        let skip = c.exit_after_run && rt.title.startup_available();
-        if skip {
-            rt.request_startup_skip();
-        } else if !c.exit_after_run {
-            info!("harness mode without exit: the title's start-up scripts are left running");
+/// How the wait before an unattended series ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Waited {
+    /// The world has been live for the settle time.
+    Ready,
+    /// The module is being unloaded.
+    Stopped,
+    /// A hook was disabled after an internal error.
+    Faulted,
+}
+
+/// What one look at the title finds while an unattended series waits.
+#[derive(Clone, Copy, Debug, Default)]
+struct Look {
+    stopped: bool,
+    faulted: bool,
+    /// The world is live.
+    live: bool,
+    /// The title's start-up scripts have ended, or none is to be ended.
+    started: bool,
+}
+
+/// Decides when an unattended series starts. It has no limit of its own: the
+/// outer harness's timeout ends a session whose world never comes up.
+#[derive(Debug, Default)]
+struct StartWait {
+    settle_s: f64,
+    live_since: Option<Duration>,
+    minutes_noted: u64,
+}
+
+impl StartWait {
+    /// One look, `now` after the wait began; `None`: keep waiting.
+    fn look(&mut self, now: Duration, l: Look) -> Option<Waited> {
+        if l.stopped {
+            return Some(Waited::Stopped);
         }
-        info!(
-            "harness mode: waiting for a live world{}, then {} s settle time",
-            if skip { " and the end of the title's start-up scripts" } else { "" },
-            c.auto_start_delay_s
-        );
-        ui::set_waiting(skip);
-        // No limit of its own: the outer harness's timeout ends a session
-        // whose world never comes up; the log says how long it waited.
-        let mut live_since: Option<Instant> = None;
-        let waiting = Instant::now();
-        let mut next_note = 60u64;
-        loop {
-            if STOP.load(Ordering::Relaxed) {
-                return;
-            }
-            if rt.script_faulted() || rt.frame_faulted() {
-                error!("harness mode: a hook faulted before the series could start; aborting wait");
-                log::flush();
-                if c.exit_after_run {
-                    exit_process(EXIT_INVALID_RUN);
-                }
-                return;
-            }
-            let flags = rt.title.live();
-            let live = flags.world_live();
-            let started = !skip || rt.startup_done();
-            if waiting.elapsed().as_secs() >= next_note {
-                if live {
-                    info!("harness mode: still waiting for the title's start-up scripts to end ({next_note} s)");
-                } else {
-                    info!(
-                        "harness mode: still waiting for a live world ({next_note} s): sys_pause {:#x}, user {}, menu {}, front end {}, player {}",
-                        flags.sys_pause,
-                        flags.user_pause,
-                        flags.menu_pause,
-                        flags.frontend,
-                        if crate::mem::ptr_ok(flags.player) { "present" } else { "absent" }
-                    );
-                }
-                next_note += 60;
-            }
-            log::flush();
-            if live && started {
-                let since = *live_since.get_or_insert_with(Instant::now);
-                if since.elapsed().as_secs_f64() >= c.auto_start_delay_s {
-                    break;
-                }
+        if l.faulted {
+            return Some(Waited::Faulted);
+        }
+        if !(l.live && l.started) {
+            self.live_since = None;
+            return None;
+        }
+        let since = *self.live_since.get_or_insert(now);
+        ((now - since).as_secs_f64() >= self.settle_s).then_some(Waited::Ready)
+    }
+
+    /// The seconds waited, once for every full minute.
+    fn note_due(&mut self, now: Duration) -> Option<u64> {
+        let minutes = now.as_secs() / 60;
+        (minutes > self.minutes_noted).then(|| {
+            self.minutes_noted = minutes;
+            minutes * 60
+        })
+    }
+}
+
+/// Before an unattended series: has the title's start-up scripts ended (only
+/// in a session that ends with its series), waits for the live world and the
+/// settle time, and notes in every run how the session started.
+pub(crate) fn start_unattended(ctx: &mut Context, rt: &'static Runtime) -> Waited {
+    // Only a session that ends with its series loses the title's story
+    // introduction (see `crate::startup`).
+    let exits = ctx.config.exit_after_run;
+    let settle_s = ctx.config.auto_start_delay_s;
+    let skip = exits && rt.title.startup_available();
+    if skip {
+        rt.request_startup_skip();
+    } else if !exits {
+        info!("harness mode without exit: the title's start-up scripts are left running");
+    }
+    info!(
+        "harness mode: waiting for a live world{}, then {settle_s} s settle time",
+        if skip { " and the end of the title's start-up scripts" } else { "" }
+    );
+    ui::set_waiting(skip);
+    let mut wait = StartWait { settle_s, ..StartWait::default() };
+    let began = Instant::now();
+    let waited = loop {
+        let flags = rt.title.live();
+        let look = Look {
+            stopped: STOP.load(Ordering::Relaxed),
+            faulted: runtime_fault(rt).is_some(),
+            live: flags.world_live(),
+            started: !skip || rt.startup_done(),
+        };
+        let now = began.elapsed();
+        if let Some(waited) = wait.look(now, look) {
+            break waited;
+        }
+        if let Some(s) = wait.note_due(now) {
+            if look.live {
+                info!("harness mode: still waiting for the title's start-up scripts to end ({s} s)");
             } else {
-                live_since = None;
+                info!(
+                    "harness mode: still waiting for a live world ({s} s): sys_pause {:#x}, user {}, menu {}, front end {}, player {}",
+                    flags.sys_pause,
+                    flags.user_pause,
+                    flags.menu_pause,
+                    flags.frontend,
+                    if crate::mem::ptr_ok(flags.player) { "present" } else { "absent" }
+                );
             }
-            sleep(Duration::from_millis(100));
         }
-        if skip {
+        log::flush();
+        sleep(Duration::from_millis(100));
+    };
+    match waited {
+        Waited::Ready if skip => {
             let outcome = rt
                 .script
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .startup_outcome();
-            if let Some(o) = outcome {
-                // Every run document of the series says how it started.
-                ctx.notes.push(o.note());
+            // Every run document of the series says how it started.
+            ctx.notes.extend(outcome.map(|o| o.note()));
+        }
+        Waited::Faulted => {
+            error!("harness mode: a hook faulted before the series could start; aborting wait");
+            log::flush();
+        }
+        _ => {}
+    }
+    waited
+}
+
+#[cfg(windows)]
+fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
+    let c = ctx.config.clone();
+    ui::set_session_view(ctx, &c);
+    if c.auto_start {
+        match start_unattended(ctx, rt) {
+            Waited::Ready => {}
+            Waited::Stopped => return,
+            Waited::Faulted => {
+                if c.exit_after_run {
+                    exit_process(EXIT_INVALID_RUN);
+                }
+                return;
             }
         }
         let ok = run_passes(ctx, rt, hotkey);
@@ -1739,7 +1843,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
 
 /// Flies every pass of the session, one series each, in order. A track
 /// pass's note goes into the documents of its own series only.
-fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> bool {
+pub(crate) fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> bool {
     // A one-pass track still goes through the loop: its pass note (track and
     // part hashes) belongs in its documents.
     if ctx.passes.len() <= 1 && !is_track(&ctx.config) {
@@ -2018,7 +2122,10 @@ fn write_series_files(
     }
     let mut ok = true;
     match write_series(dir, &docs, c.series_runs.unwrap_or(c.measured_runs), notes) {
-        Ok(sum) => info!("series summary written: {}", series::series_txt(&sum).lines().next().unwrap_or("")),
+        Ok(sum) => {
+            info!("series summary written: {}", series::series_txt(&sum).lines().next().unwrap_or(""));
+            ctx.written.lock().unwrap_or_else(PoisonError::into_inner).push((dir.to_owned(), sum));
+        }
         Err(e) => {
             error!("{e}");
             ok = false;
@@ -2227,7 +2334,7 @@ fn frame_generation_check(trace: &Result<PresentTrace, TraceError>, result: &Run
             c.dropped, c.lost
         ));
     }
-    FrameGenCheck::measured(c.presented, c.swap_chains, result.frames.len() as u64)
+    c.check(result.frames.len() as u64)
 }
 
 /// Flies one run. Everything that allocates, enumerates or starts a session
@@ -2298,8 +2405,9 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
     if let Err(e) = &trace {
         warn!("frame-generation check: {}", e.status());
     }
+    let message_gone = pause_between(ui::message_left().as_secs_f64(), hotkey);
     background.prime();
-    if !pause_between(BASELINE.as_secs_f64(), hotkey) {
+    if !(message_gone && pause_between(BASELINE.as_secs_f64(), hotkey)) {
         if STOP.load(Ordering::Relaxed) {
             return Flown::Skipped(reasons::UNLOADED.into());
         }
@@ -2387,7 +2495,9 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
             rt.with_engine(|e| e.cancel(reasons::USER_ABORT));
         }
         if STOP.load(Ordering::Relaxed) {
-            rt.with_engine(|e| e.cancel(reasons::UNLOADED));
+            // The title is ending: no frame may come any more, not even for
+            // the restore a cancel would wait for.
+            rt.with_engine(|e| e.force_finish(reasons::UNLOADED));
         }
         if let Some(why) = runtime_fault(rt) {
             error!("{}: hook fault during run: {why}", kind.stem());
@@ -2510,7 +2620,9 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
             }
         }
         let upscalers = crate::upscaler::detect_loaded();
-        info!("{}: upscaler runtimes loaded (not proof of use) {}", kind.stem(), upscalers.short());
+        if let Some(u) = &upscalers {
+            info!("{}: upscaler runtimes loaded (not proof of use) {}", kind.stem(), u.short());
+        }
         // One priority picture for the entire track, from its first pass.
         if c.preset.is_portwatch() && ctx.passes.first().is_some_and(|p| p.sha256 == ctx.route.sha256) {
             crate::snapshot::mark_first(&mut snapshot_items);
@@ -2548,14 +2660,14 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
                 qpc_window,
                 overlay: ui::overlay_record(run_id),
                 metrics_dir: None,
-                upscalers: Some(upscalers),
+                upscalers,
                 snapshots: Some(snapshots),
             },
         }));
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod standby_tests {
     use super::*;
 
@@ -2638,6 +2750,39 @@ mod tests {
     use virage_model::config::OverlayMode;
     use virage_model::report::GpuInfo;
     use virage_model::verify;
+
+    #[test]
+    fn an_unattended_series_waits_for_the_world_the_scripts_and_the_settle_time() {
+        let at = Duration::from_secs;
+        let live = Look { live: true, started: true, ..Look::default() };
+        let mut w = StartWait { settle_s: 5.0, ..StartWait::default() };
+        assert_eq!(w.look(at(0), Look { started: true, ..Look::default() }), None, "no world yet");
+        assert_eq!(w.look(at(10), Look { live: true, ..Look::default() }), None, "start-up scripts still run");
+        // The settle time counts from the first look with both.
+        assert_eq!(w.look(at(20), live), None);
+        assert_eq!(w.look(at(24), live), None);
+        // A pause or a load starts it over.
+        assert_eq!(w.look(at(25), Look { live: false, ..live }), None);
+        assert_eq!(w.look(at(26), live), None);
+        assert_eq!(w.look(at(30), live), None);
+        assert_eq!(w.look(at(31), live), Some(Waited::Ready));
+    }
+
+    #[test]
+    fn a_fault_or_an_unload_ends_the_unattended_wait() {
+        let live = Look { live: true, started: true, ..Look::default() };
+        let mut w = StartWait::default();
+        assert_eq!(w.look(Duration::ZERO, Look { faulted: true, ..live }), Some(Waited::Faulted));
+        assert_eq!(w.look(Duration::ZERO, Look { stopped: true, faulted: true, ..live }), Some(Waited::Stopped));
+        assert_eq!(w.look(Duration::ZERO, live), Some(Waited::Ready), "no settle time asked for");
+    }
+
+    #[test]
+    fn a_long_unattended_wait_is_noted_once_a_minute() {
+        let mut w = StartWait::default();
+        let noted: Vec<u64> = (0..=185).filter_map(|s| w.note_due(Duration::from_secs(s))).collect();
+        assert_eq!(noted, [60, 120, 180]);
+    }
 
     #[test]
     fn a_run_document_keeps_its_collector_totals_and_peaks() {
@@ -2770,10 +2915,13 @@ mod tests {
             notes: Vec::new(),
             dxgi: None,
             settings: Err("settings reader off in this test".into()),
+            written: Mutex::default(),
             config,
         }
     }
 
+    // Windows paths: only there is `\` a separator.
+    #[cfg(windows)]
     #[test]
     fn paths_follow_the_module_name_including_unicode_folders() {
         let p = Paths::for_module(
@@ -2811,9 +2959,11 @@ mod tests {
         assert_eq!(load_route(&dir, &custom).unwrap_err(), r"route file not found: routes\my_route.flight");
         // Broken and oversized files are refused with the reason.
         std::fs::create_dir_all(dir.join("routes")).unwrap();
-        std::fs::write(dir.join(r"routes\my_route.flight"), "name x\nwp 0 0 0\n").unwrap();
-        assert!(load_route(&dir, &custom).unwrap_err().contains("my_route.flight"));
-        std::fs::write(dir.join(r"routes\my_route.flight"), vec![b'#'; (MAX_ROUTE_BYTES + 1) as usize]).unwrap();
+        let file = dir.join("routes").join("my_route.flight");
+        std::fs::write(&file, "name x\nwp 0 0 0\n").unwrap();
+        let broken = load_route(&dir, &custom).unwrap_err();
+        assert!(broken.contains("my_route.flight") && !broken.contains("not found"), "{broken}");
+        std::fs::write(&file, vec![b'#'; (MAX_ROUTE_BYTES + 1) as usize]).unwrap();
         let big = load_route(&dir, &custom).unwrap_err();
         assert!(big.contains("larger than") && !big.contains(&dir.display().to_string()), "{big}");
         let _ = std::fs::remove_dir_all(dir);
@@ -2900,7 +3050,7 @@ mod tests {
                 for (i, kind) in ctx.config.run_plan().into_iter().enumerate() {
                     let mut sim = Sim::new();
                     let mut p = ctx.plan(kind);
-                    assert_eq!(p.snapshot_times_s.len(), if i == 0 { 0 } else { 2 });
+                    assert_eq!(p.snapshot_times_s.len(), if i == 0 || !cfg!(windows) { 0 } else { 2 });
                     // This fixture has no window. The capture tests exercise pixels separately.
                     p.snapshot_times_s.clear();
                     sim.engine.start(p).unwrap();
@@ -3308,8 +3458,10 @@ mod tests {
         // The log shows folders below the mod folder relative to it, others
         // by their name only.
         let root = out.parent().unwrap();
-        assert_eq!(shown_dir(&db, root), format!(r"results\{b}"));
-        assert_eq!(shown_dir(Path::new(r"E:\Runs\s1"), root), r"...\s1");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(shown_dir(&db, root), format!("results{sep}{b}"));
+        let elsewhere = if cfg!(windows) { r"E:\Runs\s1" } else { "/runs/s1" };
+        assert_eq!(shown_dir(Path::new(elsewhere), root), format!("...{sep}s1"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3382,7 +3534,7 @@ mod tests {
         assert!(decides_outcome(RunKind::Prewarm, false), "the prewarm-only process of the runner");
     }
 
-    #[cfg(feature = "interactive")]
+    #[cfg(all(windows, feature = "interactive"))]
     #[test]
     fn the_overlay_sums_up_the_series_at_its_end() {
         use super::ui::Tally;
@@ -3620,8 +3772,10 @@ mod tests {
         let ctx = context(&dir, config);
         std::fs::write(dir.join(&ctx.route.file_name), &ctx.route.bytes).unwrap();
         let mut sim = Sim::new();
-        let p = ctx.plan(RunKind::Measured(1));
-        assert_eq!(p.snapshot_times_s, vec![0.0]);
+        let mut p = ctx.plan(RunKind::Measured(1));
+        // Only Windows can take the picture, so only there a pose is held.
+        assert_eq!(p.snapshot_times_s, if cfg!(windows) { vec![0.0] } else { vec![] });
+        p.snapshot_times_s = vec![0.0];
         sim.engine.start(p).unwrap();
 
         let mut captured = Vec::new();

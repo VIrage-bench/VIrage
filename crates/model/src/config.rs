@@ -509,7 +509,11 @@ impl Config {
                 return PathBuf::from(format!("{r}\\{rel}"));
             }
         }
-        root.join(p)
+        // A Unix folder: the settings write their paths the Windows way.
+        match p.to_str().filter(|s| s.contains('\\')) {
+            Some(rel) => root.join(rel.replace('\\', "/")),
+            None => root.join(p),
+        }
     }
 
     /// Renders an INI that [`Config::parse`] reads back to the same values
@@ -1136,6 +1140,10 @@ mod tests {
         );
         assert_eq!(
             c.resolve(Path::new("/opt/mods"), Path::new("routes/a.flight")),
+            Path::new("/opt/mods").join("routes/a.flight")
+        );
+        assert_eq!(
+            c.resolve(Path::new("/opt/mods"), Path::new(r"routes\a.flight")),
             Path::new("/opt/mods").join("routes/a.flight")
         );
     }
