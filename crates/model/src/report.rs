@@ -647,7 +647,7 @@ pub struct RunReport {
     pub passes: Vec<PassSummary>,
     /// The port's own settings for this run (`docs/port-settings.md`);
     /// `None` when not recorded.
-    pub nvidia_shader_heap_bytes: Option<u32>,
+    pub nvidia_shader_heap: Option<crate::shader_heap::HeapState>,
     pub native_mode: Option<String>,
     pub port_settings: Option<crate::port_settings::PortSettings>,
     /// External collector metrics summarized over this run's sample window
@@ -1185,7 +1185,8 @@ impl RunReport {
         crate::privacy::redact_json(&mut doc);
         doc["native_mode"]=json!(self.native_mode);
         doc["gpu_sensors"]=self.telemetry.gpu.to_json();
-        doc["nvidia_shader_heap_bytes"]=json!(self.nvidia_shader_heap_bytes);
+        doc["nvidia_shader_heap_bytes"] = json!(self.nvidia_shader_heap.and_then(|h| h.bytes()));
+        doc["nvidia_shader_heap_state"] = json!(self.nvidia_shader_heap.map(|h| h.key()));
         doc["suspected_fps_cap"] = json!(suspected_cap(&doc));
         let hash = report_sha256(&doc);
         doc["integrity"]["report_sha256"] = json!(hash);
@@ -1898,6 +1899,15 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
     if !crate::gpu::valid(&doc["gpu_sensors"]){errs.push("invalid GPU readings or summary".into());}
     if let Some(bytes)=doc.get("nvidia_shader_heap_bytes") && !bytes.is_null() && bytes.as_u64().and_then(|v|u32::try_from(v).ok()).is_none() {
         errs.push("invalid nvidia_shader_heap_bytes".into());
+    }
+    // Absent in runs of older builds.
+    if let Some(state) = doc.get("nvidia_shader_heap_state").filter(|v| !v.is_null()) {
+        let has_bytes = doc.get("nvidia_shader_heap_bytes").is_some_and(|v| !v.is_null());
+        match state.as_str() {
+            Some("set") if has_bytes => {}
+            Some("not_set" | "unavailable") if !has_bytes => {}
+            _ => errs.push("nvidia_shader_heap_state disagrees with nvidia_shader_heap_bytes".into()),
+        }
     }
     if let Some(mode)=doc.get("native_mode") && !mode.is_null() && !matches!(mode.as_str(),Some("native_hustler"|"native_clancy"|"native_local")) {
         errs.push("unknown native mode".into());
@@ -2858,5 +2868,42 @@ pub(crate) mod tests {
         let mut bad_file = doc;
         bad_file["snapshots"]["items"][0]["file"] = json!("C:secret.png");
         assert!(validate_run(&bad_file).is_err());
+    }
+
+    #[test]
+    fn a_heap_that_is_not_set_is_recorded_as_such_and_checked() {
+        use crate::shader_heap::HeapState;
+        let doc = |state| {
+            let mut r = sample_report(1, 60.0, true);
+            r.nvidia_shader_heap = state;
+            r.to_json(&Config::default())
+        };
+        for (state, key, bytes) in [
+            (Some(HeapState::Set(1 << 31)), json!("set"), json!(1u32 << 31)),
+            (Some(HeapState::NotSet), json!("not_set"), Value::Null),
+            (Some(HeapState::Unavailable), json!("unavailable"), Value::Null),
+            (None, Value::Null, Value::Null),
+        ] {
+            let d = doc(state);
+            assert_eq!(d["nvidia_shader_heap_state"], key);
+            assert_eq!(d["nvidia_shader_heap_bytes"], bytes);
+            assert!(heap_errors(d).is_empty());
+        }
+        let mut old = doc(None);
+        old.as_object_mut().unwrap().remove("nvidia_shader_heap_state");
+        old["nvidia_shader_heap_bytes"] = json!(1024);
+        assert!(heap_errors(old).is_empty());
+        for (state, bytes) in [("set", Value::Null), ("not_set", json!(1024)), ("other", Value::Null)] {
+            let mut d = doc(None);
+            d["nvidia_shader_heap_state"] = json!(state);
+            d["nvidia_shader_heap_bytes"] = bytes;
+            assert_eq!(heap_errors(d).len(), 1, "{state}");
+        }
+    }
+
+    fn heap_errors(doc: Value) -> Vec<String> {
+        let mut errors = validate_run(&doc).err().unwrap_or_default();
+        errors.retain(|e| e.contains("nvidia_shader_heap"));
+        errors
     }
 }

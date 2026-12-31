@@ -1238,6 +1238,14 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     });
     host.replaceChildren(controls, el('table', { class: 'many' }, el('thead', null, head), body));
   }
+  // Runs of older builds have no state: a missing value stays unknown there.
+  function heapText(s) {
+    if (s && s.shader_heap_bytes != null) return fmt(s.shader_heap_bytes / 1048576, 0) + ' MiB';
+    return s && s.shader_heap_state === 'not_set' ? 'not set (driver default)' : null;
+  }
+  function heapLow(s) {
+    return !!s && (s.shader_heap_state === 'not_set' || (s.shader_heap_bytes != null && s.shader_heap_bytes < 1073741824));
+  }
   function buildSensors() {
     const header = el('tr');
     for (const title of ['Build / run','GPU °C','Core MHz','Memory MHz','Board W','Limit / default W','NVIDIA shader heap']) header.append(el('th',{text:title}));
@@ -1251,9 +1259,9 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
         row.append(el('td',{text:v ? fmt(v.mean,1)+' / '+fmt(v.max,1) : 'Not available'}));
       }
       const show = v => v == null ? 'n/a' : fmt(v,1);
-      const heap = r.sys && r.sys.shader_heap_bytes;
+      const heap = heapText(r.sys);
       row.append(el('td',{class:s.non_default_limit ? 'bad' : '',text:show(s.power_limit_w)+' / '+show(s.default_power_limit_w)+(s.non_default_limit ? ' · Non-default' : '')}));
-      row.append(el('td',{text:heap == null ? 'Not available' : fmt(heap/1048576,0)+' MiB'}));
+      row.append(el('td',{class:heapLow(r.sys) ? 'bad' : '',text:heap || 'Not available'}));
       body.append(row);
     }
     document.getElementById('sensors').replaceChildren(el('table',null,el('thead',null,header),body));
@@ -1833,7 +1841,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
 
   const GKEYS = ['avg_fps', 'low_1pct_avg_fps', 'low_0_1pct_avg_fps', 'p99_ms', 'stutter_pct', 'hitches_50ms', 'hitches_100ms', 'vram_peak_mb'];
   const SYS_ROWS = [
-    ['NVIDIA shader heap', s => s.shader_heap_bytes == null ? null : 'Heap ' + fmt(s.shader_heap_bytes / 1048576, 0) + ' MiB'],
+    ['NVIDIA shader heap', s => heapText(s) && 'Heap ' + heapText(s)],
     ['CPU', function (s) { return s.cpu ? s.cpu + (s.threads ? ' · ' + s.threads + ' threads' : '') : null; }],
     ['RAM', function (s) { return s.ram_gib != null ? s.ram_gib + ' GiB' : null; }],
     ['GPU', function (s) { return s.gpu ? s.gpu + (s.gpu_pick === 'largest' ? ' (assumed)' : '') : null; }],

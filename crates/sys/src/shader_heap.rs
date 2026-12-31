@@ -3,6 +3,7 @@
 //! nvapi_interface.h and nvapi.h. No setting or profile is created or saved.
 use std::ffi::c_void;
 use std::path::Path;
+use virage_model::shader_heap::HeapState;
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 
@@ -45,7 +46,7 @@ impl Drop for Module {
     }
 }
 
-fn read_profile(query: Query, exe: &[u16]) -> Option<u32> {
+fn read_profile(query: Query, exe: &[u16]) -> Option<HeapState> {
     macro_rules! function {
         ($id:expr,$ty:ty) => {{
             // SAFETY: the query entry point belongs to the loaded NVAPI module.
@@ -84,9 +85,12 @@ fn read_profile(query: Query, exe: &[u16]) -> Option<u32> {
                     let mut setting: Setting = std::mem::zeroed();
                     setting.version = std::mem::size_of::<Setting>() as u32 | 1 << 16;
                     // Port convention: 0x001ABC0F stores bytes, not the disk cache size.
-                    if get(session, profile, 0x001abc0f, &mut setting) == 0 && setting.kind == 0 {
-                        result = Some(setting.current_value[0]);
-                    }
+                    result = match get(session, profile, 0x001abc0f, &mut setting) {
+                        0 if setting.kind == 0 => Some(HeapState::Set(setting.current_value[0])),
+                        // NVAPI_SETTING_NOT_FOUND: the driver's own default applies.
+                        -160 => Some(HeapState::NotSet),
+                        _ => None,
+                    };
                 }
             }
             destroy(session);
@@ -96,8 +100,13 @@ fn read_profile(query: Query, exe: &[u16]) -> Option<u32> {
     }
 }
 
-/// A missing or unreadable setting is unknown, never an assumed default.
-pub fn shader_heap_bytes(executable: &Path) -> Option<u32> {
+/// The value of the profile that applies to `executable`. A profile without
+/// one is `NotSet`; a driver that cannot be read is `Unavailable`.
+pub fn shader_heap_state(executable: &Path) -> HeapState {
+    read_state(executable).unwrap_or(HeapState::Unavailable)
+}
+
+fn read_state(executable: &Path) -> Option<HeapState> {
     let path = executable.to_str()?;
     let mut exe: Vec<_> = path.encode_utf16().collect();
     if exe.is_empty() || exe.len() >= 2048 || exe.contains(&0) {
@@ -121,5 +130,5 @@ pub fn shader_heap_bytes(executable: &Path) -> Option<u32> {
 fn drs_layout_and_missing_path() {
     assert_eq!(std::mem::size_of::<Application>(), 12296);
     assert_eq!(std::mem::size_of::<Setting>(), 12320);
-    assert_eq!(shader_heap_bytes(Path::new("")), None);
+    assert_eq!(shader_heap_state(Path::new("")), HeapState::Unavailable);
 }

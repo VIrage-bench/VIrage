@@ -27,6 +27,8 @@ mod app_state;
 mod gui_app;
 #[cfg(windows)]
 mod gui_theme;
+#[cfg(windows)]
+mod heap_setup;
 mod installer;
 mod orchestrator;
 mod results;
@@ -72,8 +74,9 @@ VIrage-App export-zip <series> [--screenshots] [--out <new.zip>]
     Preview the verified file list and archive size. Supply --out to save.
     Verify a shared archive directly with VIrage-App verify <file.zip>.
 
-VIrage-App check-heap <program.exe>
-    Read the NVIDIA shader heap for a program. Null means unavailable.
+VIrage-App check-heap <program.exe or start script>
+    Read the NVIDIA shader heap for a program. The state is set, not_set
+    (the driver default applies) or unavailable.
 
 VIrage-App check-ini <VIrage.ini>
     Prints every setting as VIrage reads the file (defaults filled in) and
@@ -893,7 +896,14 @@ fn run(args: &[String]) -> Result<bool, CliError> {
             Ok(true)
         }
         Command::CheckHeap(path) => {
-            println!("{}", serde_json::json!({"nvidia_shader_heap_bytes":crate::orchestrator::heap_bytes(&path)}));
+            let state = crate::orchestrator::heap_program(&path).map_or(
+                virage_model::shader_heap::HeapState::Unavailable,
+                |program| crate::orchestrator::heap_state(&program),
+            );
+            println!(
+                "{}",
+                serde_json::json!({"nvidia_shader_heap_bytes": state.bytes(), "state": state.key()})
+            );
             Ok(true)
         }
         Command::CheckIni(path) => {

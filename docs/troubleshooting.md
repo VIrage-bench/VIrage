@@ -94,12 +94,29 @@ environment variables. A complete flight and clean exit on each port still need 
 
 ## NVIDIA shader heap (#200)
 
-Use VIrage-App check-heap with the executable path to query its driver profile.
-The Test page reads the selected programs and lets you refresh the values. The DLL
-records the actual host's setting at startup (which may differ for a launcher).
-The optional nvidia_shader_heap_bytes value is in bytes. Null means unavailable,
-including profiles without a reported setting. No profile is created or modified.
-The 2048 MiB warning is advisory for ports that request that much memory.
-The per-program heap is separate from the disk shader cache.
+A build that was never started has no value in the NVIDIA driver profile yet. The
+driver then uses its own default of 512 MiB, while most ports ask for 2048 MiB.
 
-Idea credit to Meridian. The read-only implementation uses NVIDIA NVAPI DRS.
+The Test page of VIrage-App shows the value for every selected build. For a start
+script (`.bat`, `.cmd`) it reads the one port program the script names. If the value
+is missing or below 2048 MiB, **Set up driver…** asks the port for its own setup
+command (`nv-profile`), shows it, and runs it after you confirm. Windows asks for
+administrator rights. Afterwards the App reads the value again and only reports
+success if the driver has it. You can also copy the command and run it yourself.
+
+VIrage writes no driver setting itself, and nothing happens without the click.
+Ports that share a driver profile share the value. Do not compare runs from before
+and after the change.
+
+`VIrage-App check-heap <program.exe or start script>` prints the value and its state.
+The DLL records both at the start of a run, from the program that hosts the game:
+
+- `nvidia_shader_heap_bytes`: the value in bytes, or null
+- `nvidia_shader_heap_state`: `set`, `not_set` (the driver default applies) or
+  `unavailable` (no NVIDIA driver, or not readable). Runs of older builds have no state.
+
+The report marks runs with no value or less than 1024 MiB. VODKA reads one bit of the
+value (`0x40000000`) instead of a size, so 1024 MiB is right there. The per-program heap is
+separate from the disk shader cache.
+
+Idea credit to Meridian. Reading uses NVIDIA NVAPI DRS.

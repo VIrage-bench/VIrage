@@ -20,6 +20,7 @@ use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::GetActiveProcessorCount;
 
 pub mod background;
+pub mod elevate;
 pub mod shader_heap;
 pub mod gpu;
 

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Workspace based on freyandere's mockups in VIrage #167.
 use super::*;
+use crate::heap_setup::{HeapSetup, Stage};
 use std::collections::BTreeSet;
+use virage_model::shader_heap::HeapState;
 
 #[derive(Default)]
 pub(super) struct Workspace {
@@ -9,7 +11,9 @@ pub(super) struct Workspace {
     pub builds: BTreeSet<usize>,
     pub comparison: manager::ComparisonView,
     pub share: Option<manager::ShareDialog>,
-    heap_cache: std::collections::BTreeMap<PathBuf, Option<u32>>,
+    /// Per selected file: the program whose driver profile counts, and its value.
+    heap_cache: std::collections::BTreeMap<PathBuf, (Option<PathBuf>, HeapState)>,
+    heap_setup: Option<HeapSetup>,
     pub external: Vec<PathBuf>,
     pub rescan: bool,
     pub search: String,
@@ -276,6 +280,7 @@ impl CompanionApp {
 
     pub(super) fn draw_workspace(&mut self, ctx: &egui::Context, p: &Palette) {
         self.share_dialog(ctx);
+        self.heap_setup_dialog(ctx, p);
         let compact = ctx.content_rect().width() < 990.;
         let width = if compact { 153. } else { 208. };
         let pad = if compact { 14 } else { 32 };
@@ -651,6 +656,7 @@ impl CompanionApp {
     }
 
     fn show_shader_heap(&mut self, ui: &mut Ui, p: &Palette, selected: &[usize]) {
+        let mut set_up = None;
         for i in selected {
             let Some(profile) = self.config.profiles.get(*i) else {
                 continue;
@@ -659,22 +665,129 @@ impl CompanionApp {
             if !path.is_file() {
                 continue;
             }
-            let bytes = *self
+            let (program, state) = self
                 .workspace
                 .heap_cache
                 .entry(path.to_owned())
-                .or_insert_with(|| crate::orchestrator::heap_bytes(path));
-            let (low, description) = shader_heap_note(bytes);
-            if low {
-                ui.colored_label(p.amber, format!("{} · {description}", profile.name));
-            } else {
-                small(ui, p, format!("{} · {description}", profile.name));
+                .or_insert_with(|| {
+                    let program = crate::orchestrator::heap_program(path);
+                    let state = program
+                        .as_deref()
+                        .map_or(HeapState::Unavailable, crate::orchestrator::heap_state);
+                    (program, state)
+                })
+                .clone();
+            let Some(program) = program else {
+                small(
+                    ui,
+                    p,
+                    format!(
+                        "{} · NVIDIA shader heap · Read during the run (the start script names no single port program)",
+                        profile.name
+                    ),
+                );
+                continue;
+            };
+            let known = crate::orchestrator::is_title_runner(&program);
+            let line = format!("{} · {}", profile.name, shader_heap_note(state, state.is_low(&program), known));
+            if !state.is_low(&program) {
+                small(ui, p, line);
+                continue;
             }
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(p.amber, line);
+                if known && action(ui, p, "Set up driver…", true, false) {
+                    set_up = Some(program);
+                }
+            });
         }
         if !self.workspace.heap_cache.is_empty()
             && ui.small_button("Refresh driver settings").clicked()
         {
             self.workspace.heap_cache.clear();
+        }
+        if let Some(program) = set_up {
+            self.workspace.heap_setup = Some(HeapSetup::new(program));
+        }
+    }
+
+    fn heap_setup_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(mut setup) = self.workspace.heap_setup.take() else {
+            return;
+        };
+        setup.poll();
+        let (mut close, mut start) = (false, false);
+        let name = setup
+            .program
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let modal = egui::Modal::new(egui::Id::new("heap_setup")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 90.).clamp(240., 520.));
+            heading(ui, p, "Set up the NVIDIA driver");
+            small(ui, p, setup.program.display().to_string());
+            ui.add_space(8.);
+            match &setup.stage {
+                Stage::Asking(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("Asking {name} for its setup command…"));
+                    });
+                    close = action(ui, p, "Cancel", true, false);
+                }
+                Stage::Ready(args) => {
+                    let command = setup.command_text(args);
+                    ui.label(format!(
+                        "This runs the setup command of {name} itself. It raises the NVIDIA shader heap to 2048 MiB in the driver profile of this program. Windows asks for administrator rights first."
+                    ));
+                    ui.add_space(6.);
+                    ui.label(
+                        "Other ports that share this driver profile get the new value too. Runs from before and after the change should not be compared.",
+                    );
+                    if args.len() == 1 {
+                        ui.add_space(6.);
+                        ui.label(
+                            "This port also sets a cache folder for the account that confirms the prompt. If Windows asks for another account's password, use the port's own launcher instead.",
+                        );
+                    }
+                    ui.add_space(8.);
+                    ui.add(egui::Label::new(RichText::new(&command).font(font_mono(12.))).wrap());
+                    ui.add_space(10.);
+                    ui.horizontal_wrapped(|ui| {
+                        close = action(ui, p, "Cancel", true, false);
+                        if action(ui, p, "Copy command", true, false) {
+                            ctx.copy_text(command);
+                        }
+                        start = action(ui, p, "Set up now", true, true);
+                    });
+                }
+                Stage::Running(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Confirm the Windows prompt. Waiting for the setup command…");
+                    });
+                }
+                Stage::Done(result) => {
+                    match result {
+                        Ok(text) => ui.colored_label(p.emerald, text),
+                        Err(text) => ui.colored_label(p.amber, text),
+                    };
+                    ui.add_space(10.);
+                    close = action(ui, p, "Close", true, false);
+                }
+            }
+        });
+        let running = matches!(setup.stage, Stage::Running(_));
+        if start {
+            setup.start();
+        }
+        if matches!(setup.stage, Stage::Asking(_) | Stage::Running(_)) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        // An open administrator prompt cannot be taken back: wait for it.
+        if !start && !running && (close || modal.should_close()) {
+            self.workspace.heap_cache.clear();
+        } else {
+            self.workspace.heap_setup = Some(setup);
         }
     }
 
@@ -1221,23 +1334,32 @@ fn disclosure(ui: &mut Ui, p: &Palette, name: &str, summary: &str, open: bool) -
     r.clicked()
 }
 
-fn shader_heap_note(bytes: Option<u32>) -> (bool, String) {
-    match bytes {
-        Some(n) if n < 2048 * 1024 * 1024 => (
-            true,
-            format!(
-                "NVIDIA shader heap · {} MiB. For ports requiring 2048 MiB, use the port's own profile setup before testing.",
-                n / 1048576
-            ),
+/// `known`: a port program VIrage can ask for its own setup command.
+fn shader_heap_note(state: HeapState, low: bool, known: bool) -> String {
+    let hint = if known {
+        "Most ports need 2048 MiB."
+    } else {
+        "Most ports need 2048 MiB: set it up with the port's own launcher."
+    };
+    match state {
+        HeapState::NotSet => format!(
+            "NVIDIA shader heap · Not set up yet, the driver uses its own default (512 MiB). {hint}"
         ),
-        Some(n) => (false, format!("NVIDIA shader heap · {} MiB", n / 1048576)),
-        None => (false, "NVIDIA shader heap · Not available".to_owned()),
+        HeapState::Set(n) if low => {
+            format!("NVIDIA shader heap · {} MiB, not what this port asks for. {hint}", n / 1_048_576)
+        }
+        HeapState::Set(n) => format!("NVIDIA shader heap · {} MiB", n / 1_048_576),
+        HeapState::Unavailable => {
+            "NVIDIA shader heap · Not available (no NVIDIA driver, or it could not be read)".to_owned()
+        }
     }
 }
 
 #[test]
-fn shader_heap_is_advisory_only_when_known_and_low() {
-    assert!(!shader_heap_note(None).0);
-    assert!(shader_heap_note(Some(1024 * 1048576)).0);
-    assert!(!shader_heap_note(Some(2048 * 1048576)).0);
+fn a_fresh_build_is_told_apart_from_an_unreadable_driver() {
+    assert!(shader_heap_note(HeapState::NotSet, true, true).contains("Not set up yet"));
+    assert!(shader_heap_note(HeapState::NotSet, true, false).contains("own launcher"));
+    assert!(shader_heap_note(HeapState::Set(1024 << 20), true, true).contains("1024 MiB, not"));
+    assert!(!shader_heap_note(HeapState::Set(2048 << 20), false, true).contains("need"));
+    assert!(shader_heap_note(HeapState::Unavailable, false, true).contains("Not available"));
 }

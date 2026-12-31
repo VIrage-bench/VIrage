@@ -653,6 +653,7 @@
       }
     },
     "nvidia_shader_heap_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 4294967295 },
+    "nvidia_shader_heap_state": { "enum": [null, "set", "not_set", "unavailable"], "description": "Optional. not_set: the driver profile has no value, the driver's own default applies." },
     "native_mode": { "enum": [null, "native_hustler", "native_clancy", "native_local"] },
     "suspected_fps_cap": { "type": ["integer", "null"], "minimum": 1, "description": "Optional engine FPS limit heuristic, never proof of a limiter." },
     "p99_ms": {

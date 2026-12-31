@@ -26,6 +26,7 @@ pub mod route;
 pub mod scenario;
 pub mod series;
 pub mod settings;
+pub mod shader_heap;
 pub mod stats;
 pub mod track;
 pub mod track_engine;

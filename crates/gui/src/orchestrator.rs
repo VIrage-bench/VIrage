@@ -14,13 +14,43 @@ use std::time::Duration;
 
 use virage_model::config::local_absolute_dir;
 
+use virage_model::shader_heap::HeapState;
+
 use crate::app_state::{LaunchMode, PortProfile, RunMode, RunSettings, sanitize_label};
 
-pub fn heap_bytes(path:&Path)->Option<u32>{
+pub fn heap_state(path: &Path) -> HeapState {
     #[cfg(windows)]
-    { virage_sys::shader_heap::shader_heap_bytes(path) }
+    {
+        virage_sys::shader_heap::shader_heap_state(path)
+    }
     #[cfg(not(windows))]
-    { let _=path; None }
+    {
+        let _ = path;
+        HeapState::Unavailable
+    }
+}
+
+/// The program whose driver profile counts for a build: the selected `.exe`,
+/// or the one port program a start script names. `None` if a script names
+/// none or several.
+pub fn heap_program(path: &Path) -> Option<PathBuf> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    if !matches!(ext.as_str(), "bat" | "cmd") {
+        return Some(path.to_owned());
+    }
+    if std::fs::metadata(path).ok()?.len() > 256 * 1024 {
+        return None;
+    }
+    let script = std::fs::read(path).ok()?;
+    let mut programs = virage_model::shader_heap::script_programs(
+        &String::from_utf8_lossy(&script),
+        path.parent()?,
+    );
+    programs.retain(|p| is_title_runner(p) && p.is_file());
+    match programs.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
 }
 
 /// One port process invocation inside a benchmark series.
@@ -1201,6 +1231,20 @@ mod tests {
             virage_model::privacy::redact_paths(&line),
             r#"  "<path>\vodka-continued.exe" run "<path>\game_scarlett_master.exe" --execute"#
         );
+    }
+
+    #[test]
+    fn a_start_script_stands_for_the_one_port_program_it_names() {
+        let dir = temp_game_dir("heap_program", &[("larp.exe", ""), ("tequila.exe", "")]);
+        let bat = dir.join("start.bat");
+        std::fs::write(&bat, "set \"ROOT=%~dp0\"\n\"%ROOT%larp.exe\" run title.exe\n").unwrap();
+        assert_eq!(heap_program(&bat), Some(dir.join("larp.exe")));
+        std::fs::write(&bat, "larp.exe\ntequila.exe\n").unwrap();
+        assert_eq!(heap_program(&bat), None);
+        std::fs::write(&bat, "missing-larp.exe\nnotepad.exe\n").unwrap();
+        assert_eq!(heap_program(&bat), None);
+        assert_eq!(heap_program(&dir.join("larp.exe")), Some(dir.join("larp.exe")));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
