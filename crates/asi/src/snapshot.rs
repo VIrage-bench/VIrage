@@ -103,6 +103,14 @@ pub fn capture_and_write(
     )
 }
 
+/// Makes the port's process DPI-aware (per monitor, v2), for pictures at the
+/// real size. Call it before the title makes its window. At 200% scaling,
+/// Windows only has a 1920x1080 picture of a 3840x2160 window that is not
+/// DPI-aware. `false` when the process already chose, or Windows is too old.
+pub fn make_process_dpi_aware() -> bool {
+    win::make_process_dpi_aware()
+}
+
 fn write_client_capture(
     dir: &Path,
     stem: &str,
@@ -140,6 +148,70 @@ mod win {
 
     const PW_CLIENTONLY: u32 = 0x0000_0001;
     const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
+
+    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
+    const PER_MONITOR_AWARE_V2: isize = -4;
+
+    /// A user32 export that older Windows versions don't have.
+    fn user32(name: &std::ffi::CStr) -> Option<unsafe extern "system" fn() -> isize> {
+        // SAFETY: constant NUL-terminated names. Never loads a DLL.
+        unsafe {
+            let user = GetModuleHandleW(windows_sys::w!("user32.dll"));
+            if user.is_null() { None } else { GetProcAddress(user, name.as_ptr().cast()) }
+        }
+    }
+
+    pub(super) fn make_process_dpi_aware() -> bool {
+        // Windows 10 1703.
+        user32(c"SetProcessDpiAwarenessContext").is_some_and(|address| {
+            // SAFETY: the Win32 ABI of this export, a context is pointer-sized.
+            let set = unsafe {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(isize) -> BOOL>(address)
+            };
+            // SAFETY: a documented constant. Refused once the process has chosen.
+            unsafe { set(PER_MONITOR_AWARE_V2) != 0 }
+        })
+    }
+
+    /// Gives this thread the DPI awareness of a window, and its own back on
+    /// every way out. With another one, `GetClientRect` and `PrintWindow`
+    /// disagree about the size, and the picture is cut off or partly black.
+    pub(super) struct WindowDpiAwareness {
+        set: unsafe extern "system" fn(isize) -> isize,
+        previous: isize,
+    }
+
+    impl WindowDpiAwareness {
+        /// `None` without these calls (before Windows 10 1607).
+        fn enter(hwnd: HWND) -> Option<Self> {
+            let of_window = user32(c"GetWindowDpiAwarenessContext")?;
+            // SAFETY: the Win32 ABI of this export.
+            let of_window = unsafe {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(HWND) -> isize>(of_window)
+            };
+            // SAFETY: a plain query, zero for an invalid window.
+            Self::set(unsafe { of_window(hwnd) })
+        }
+
+        pub(super) fn set(context: isize) -> Option<Self> {
+            let set = user32(c"SetThreadDpiAwarenessContext")?;
+            // SAFETY: the Win32 ABI of this export.
+            let set = unsafe {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(isize) -> isize>(set)
+            };
+            // SAFETY: changes this thread only. An invalid context changes nothing.
+            Some(Self { set, previous: unsafe { set(context) } })
+        }
+    }
+
+    impl Drop for WindowDpiAwareness {
+        fn drop(&mut self) {
+            if self.previous != 0 {
+                // SAFETY: the value the same call returned on this thread.
+                unsafe { (self.set)(self.previous) };
+            }
+        }
+    }
 
     pub(super) fn capture_own_window_bgra() -> Result<(u32, u32, Vec<u8>), String> {
         // SAFETY: constant NUL-terminated module names. Never load a DLL to
@@ -195,6 +267,7 @@ mod win {
         if unsafe { minimized(hwnd) } != 0 {
             return Err("title window is minimized".into());
         }
+        let _awareness = WindowDpiAwareness::enter(hwnd);
         let mut rc = RECT {
             left: 0,
             top: 0,
@@ -340,6 +413,25 @@ mod tests {
         );
         assert!(blank.unwrap_err().contains("blank"));
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn the_thread_gets_its_own_dpi_awareness_back() {
+        use windows_sys::Win32::UI::HiDpi::{GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext};
+        // SAFETY: reads this thread's own setting.
+        let now = || unsafe { GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) };
+        let before = now();
+        for (context, awareness) in [(-1, 0), (-4, 2)] {
+            let inside = win::WindowDpiAwareness::set(context).unwrap();
+            assert_eq!(now(), awareness);
+            drop(inside);
+            assert_eq!(now(), before);
+        }
+        // What an invalid window gives: nothing changes, nothing to restore.
+        let inside = win::WindowDpiAwareness::set(0).unwrap();
+        assert_eq!(now(), before);
+        drop(inside);
+        assert_eq!(now(), before);
     }
 
     #[test]

@@ -1267,6 +1267,13 @@ pub(crate) fn session_config() -> &'static (Config, Vec<String>) {
         {
             warnings.push(format!("direct boot not registered: {e}"));
         }
+        // Here, because this runs before the title makes its window.
+        if config.proof_screenshots
+            && standby_reason(&config, HEADLESS).is_none()
+            && crate::snapshot::make_process_dpi_aware()
+        {
+            info!("proof pictures: made this process DPI-aware, so Windows doesn't scale them down");
+        }
         (config, warnings)
     })
 }
