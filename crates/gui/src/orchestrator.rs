@@ -10,11 +10,13 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use virage_model::config::local_absolute_dir;
+use virage_model::notices::{Kind, Notice};
 
 use crate::app_state::{LaunchMode, PortProfile, RunMode, RunSettings, sanitize_label};
+use crate::exit_help;
 
 pub fn heap_bytes(path:&Path)->Option<u32>{
     #[cfg(windows)]
@@ -31,6 +33,8 @@ pub struct LaunchStep {
     pub args: Vec<String>,
     pub working_dir: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// What the log says before the launch, such as other mods of the port.
+    pub notes: Vec<String>,
 }
 
 /// Splits an extra-arguments string into argv tokens with simple double-quote
@@ -63,6 +67,32 @@ pub fn split_args(cmdline: &str) -> Result<Vec<String>, String> {
     }
     if token_started {
         out.push(cur);
+    }
+    Ok(out)
+}
+
+/// The profile's own environment variables: `NAME=value`, separated by spaces,
+/// with double quotes around a value that has spaces. VIrage's own variables
+/// are refused: the App sets them for every start.
+pub fn parse_env(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for token in split_args(text).map_err(|_| "unclosed double quote in the environment variables".to_owned())? {
+        let Some((name, value)) = token.split_once('=') else {
+            return Err(format!("environment variable `{token}`: write it as NAME=value"));
+        };
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || !name.chars().all(plain) {
+            return Err(format!("environment variable `{name}`: a name has only letters, digits and _"));
+        }
+        let upper = name.to_ascii_uppercase();
+        if ["VIRAGE_", "BENCHFLIGHT_", "BENCHMARK_"].iter().any(|p| upper.starts_with(p)) {
+            return Err(format!("environment variable `{name}`: VIrage-App sets this one itself"));
+        }
+        // Windows does not tell upper from lower case in these names.
+        if out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            return Err(format!("environment variable `{name}` is set twice"));
+        }
+        out.push((name.to_owned(), value.to_owned()));
     }
     Ok(out)
 }
@@ -213,6 +243,12 @@ pub fn build_launch_plan(
     }
     let program = PathBuf::from(profile.port_exe.trim());
     let extra = port_args(profile, &program)?;
+    let own_env = parse_env(&profile.extra_env)?;
+    if let Some(key) = profile.launch_mode.game_var()
+        && own_env.iter().any(|(n, _)| n.eq_ignore_ascii_case(key))
+    {
+        return Err(format!("environment variable `{key}`: the launch mode sets it from the game folder"));
+    }
     let working_dir = program
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -296,6 +332,7 @@ pub fn build_launch_plan(
                 env.push((key.into(),profile.game_dir.trim().into()));
             }
         }
+        env.extend(own_env.iter().cloned());
         env
     };
 
@@ -305,6 +342,7 @@ pub fn build_launch_plan(
         args: extra.clone(),
         working_dir: working_dir.clone(),
         env: base_env(runs, warmup, first_index),
+        notes: Vec::new(),
     };
 
     let n = settings.measured_runs;
@@ -498,6 +536,10 @@ pub struct ExecutionSnapshot {
     pub total_steps: usize,
     pub series_dir: PathBuf,
     pub screenshot_warning: Option<String>,
+    /// Why the series stopped, in plain words.
+    pub failure: Option<String>,
+    /// What the DLL reported while the game ran (settings that do not match).
+    pub notices: Vec<Notice>,
     pub log: Vec<String>,
 }
 
@@ -521,6 +563,8 @@ impl SeriesRunner {
             total_steps: total,
             series_dir: series_dir.clone(),
             screenshot_warning: None,
+            failure: None,
+            notices: Vec::new(),
             log: vec![format!(
                 "Starting {total} step(s) into {}",
                 series_dir.display()
@@ -544,6 +588,27 @@ impl SeriesRunner {
                 append_log_line(&log_files, &msg);
                 if let Ok(mut s) = state_bg.lock() {
                     s.log.push(msg);
+                }
+            };
+            let set_failure = |why: String| {
+                push_log(format!("  {why}"));
+                if let Ok(mut s) = state_bg.lock() {
+                    s.failure = Some(why);
+                }
+            };
+            // New notices of the DLL go to the log and the Test page at once.
+            let take_notices = || {
+                for n in exit_help::read_notices(&series_dir) {
+                    let new = state_bg.lock().is_ok_and(|mut s| {
+                        let new = !s.notices.contains(&n);
+                        if new {
+                            s.notices.push(n.clone());
+                        }
+                        new
+                    });
+                    if new && n.kind != Kind::SetupFailed {
+                        push_log(format!("  WARNING: {}", n.text));
+                    }
                 }
             };
             append_log_line(
@@ -580,6 +645,21 @@ impl SeriesRunner {
                     .map(Stdio::from)
                     .unwrap_or_else(|_| Stdio::null());
                 push_log(command_text(&step.program, &step.args));
+                for note in &step.notes {
+                    push_log(format!("  WARNING: {note}"));
+                }
+                // Names only: a value may be a path or something private.
+                let own: Vec<&str> = step.env.iter().map(|(k, _)| k.as_str()).filter(|k| !k.starts_with("VIRAGE_")).collect();
+                if !own.is_empty() {
+                    push_log(format!("  environment: {}", own.join(", ")));
+                }
+                // Only a step that was asked for runs owes a result: that many
+                // measured runs, or a prewarm run when it measures nothing.
+                let var = |name: &str| step.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+                let runs = var("VIRAGE_RUNS").and_then(|v| v.parse::<usize>().ok());
+                let prewarm_only = runs == Some(0);
+                let owed = if var("VIRAGE_AUTO") == Some("1") { runs.unwrap_or(1).max(1) } else { 0 };
+                let documents_before = exit_help::document_count(&series_dir, prewarm_only);
                 let mut cmd = Command::new(&step.program);
                 cmd.args(&step.args)
                     .stdin(Stdio::null())
@@ -635,6 +715,7 @@ impl SeriesRunner {
                             "ERROR: failed to launch {}: {e}",
                             step.program.display()
                         ));
+                        set_failure(exit_help::explain_spawn(&e).to_owned());
                         all_ok = false;
                         break;
                     }
@@ -646,7 +727,12 @@ impl SeriesRunner {
                 }
                 push_log(format!("  spawned PID {}", child.id()));
 
+                let mut last_look = Instant::now();
                 let exit_status = loop {
+                    if last_look.elapsed() >= Duration::from_secs(1) {
+                        last_look = Instant::now();
+                        take_notices();
+                    }
                     if cancel_bg.load(Ordering::Relaxed) {
                         let _ = child.kill();
                         #[cfg(windows)]
@@ -666,7 +752,20 @@ impl SeriesRunner {
                 };
 
                 redact_file(&stderr_path);
+                take_notices();
+                let written = exit_help::document_count(&series_dir, prewarm_only).saturating_sub(documents_before);
                 match exit_status {
+                    Some(st) if st.success() && written < owed => {
+                        push_log(format!(
+                            "  FAILED: the port ended (exit code 0) with {written} of {owed} results; stopping series."
+                        ));
+                        set_failure(exit_help::explain_missing(written, owed, &series_dir));
+                        for line in stderr_tail(&stderr_path, 8) {
+                            push_log(format!("    port: {line}"));
+                        }
+                        all_ok = false;
+                        break;
+                    }
                     Some(st) if st.success() => {
                         push_log("  completed (exit code 0).".to_owned());
                     }
@@ -687,6 +786,7 @@ impl SeriesRunner {
                         push_log(format!(
                             "  FAILED: the port exited with code {code}; stopping series."
                         ));
+                        set_failure(exit_help::explain_exit(st.code(), &series_dir));
                         for line in stderr_tail(&stderr_path, 8) {
                             push_log(format!("    port: {line}"));
                         }
@@ -828,6 +928,108 @@ mod tests {
                 mode == LaunchMode::NativeLocal
             );
         }
+    }
+
+    #[test]
+    fn a_profile_can_set_its_own_variables_but_none_of_virage() {
+        assert_eq!(parse_env("  ").unwrap(), []);
+        assert_eq!(
+            parse_env(r#"LEONIDA_NATIVE=1 "CACHE_DIR=D:\My Cache" EMPTY= A=b=c"#).unwrap(),
+            [("LEONIDA_NATIVE", "1"), ("CACHE_DIR", r"D:\My Cache"), ("EMPTY", ""), ("A", "b=c")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        );
+        for bad in ["NATIVE", "=1", "1A=2", "A-B=1", "virage_auto=0", "BENCHMARK_RUN_DIR=x", "A=1 a=2", "A=\"x"] {
+            assert!(parse_env(bad).is_err(), "{bad}");
+        }
+        let mut p = PortProfile { extra_env: "LEONIDA_NATIVE=1".into(), ..sample_profile() };
+        assert_eq!(PortProfile::from_json(&p.to_json()), p);
+        let steps = build_launch_plan(&p, &RunSettings::default(), Path::new(r"D:\Results\env")).unwrap();
+        assert!(steps.iter().all(|s| s.env.contains(&("LEONIDA_NATIVE".into(), "1".into()))));
+        p.extra_env = "clancy_game_dir=D:\\x".into();
+        p.launch_mode = LaunchMode::Clancy;
+        p.game_dir = std::env::temp_dir().display().to_string();
+        p.extra_args.clear();
+        assert!(build_launch_plan(&p, &RunSettings::default(), Path::new(r"D:\Results\env")).unwrap_err().contains("launch mode"));
+    }
+
+    /// Runs `script` with cmd as a port that owes a result.
+    #[cfg(windows)]
+    fn fake_port(name: &str, script: &str) -> (PathBuf, ExecutionSnapshot) {
+        fake_port_with(name, script, "1")
+    }
+
+    #[cfg(windows)]
+    fn fake_port_with(name: &str, script: &str, runs: &str) -> (PathBuf, ExecutionSnapshot) {
+        let dir = std::env::temp_dir().join(format!("virage-fake-port-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bat = dir.join("port.cmd");
+        std::fs::write(&bat, format!("@echo off\r\n{script}\r\n")).unwrap();
+        let step = LaunchStep {
+            label: name.into(),
+            program: "cmd.exe".into(),
+            args: vec!["/c".into(), bat.display().to_string()],
+            working_dir: Some(dir.clone()),
+            env: vec![("VIRAGE_AUTO".into(), "1".into()), ("VIRAGE_RUNS".into(), runs.into()), ("PORT_SECRET".into(), "hunter2".into())],
+            notes: vec!["Other mods found: x.asi".into()],
+        };
+        let snap = SeriesRunner::start(vec![step], dir.clone(), 0.0).join_for_test();
+        (dir, snap)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_port_that_closes_without_a_result_is_a_failure() {
+        let (dir, snap) = fake_port("silent", "exit /b 0");
+        assert_eq!(snap.finished_ok, Some(false), "{:?}", snap.log);
+        assert_eq!(snap.failure.as_deref(), Some(exit_help::NO_RESULT));
+        let log = snap.log.join("\n");
+        assert!(log.contains("  WARNING: Other mods found: x.asi"));
+        assert!(log.contains("environment: PORT_SECRET") && !log.contains("hunter2"), "{log}");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let (dir, snap) = fake_port("result", "echo {\"valid\":true}> run_01.json");
+        assert_eq!((snap.finished_ok, snap.failure), (Some(true), None), "{:?}", snap.log);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The game was closed by hand: VIrage was there, so neither the .exe nor
+    /// the mods folder is to blame, and a prewarm run is no result.
+    #[cfg(windows)]
+    #[test]
+    fn a_game_closed_early_is_not_a_finished_test() {
+        for (name, script, text) in [
+            ("loaded", "echo {\"event\":\"settings_mismatch\",\"text\":\"x\"}> virage-notices.jsonl", "before the first run was finished"),
+            ("prewarm", "echo {\"valid\":true,\"is_warmup_run\":true}> prewarm.json", "before the first run was finished"),
+            ("part", "echo {\"valid\":true}> run_01.json", "1 of 2 runs"),
+        ] {
+            let runs = if name == "part" { "2" } else { "1" };
+            let (dir, snap) = fake_port_with(name, &format!("{script}\r\nexit /b 0"), runs);
+            assert_eq!(snap.finished_ok, Some(false), "{name}: {:?}", snap.log);
+            assert!(snap.failure.as_deref().unwrap().contains(text), "{name}: {:?}", snap.failure);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        // A step that only prewarms owes exactly that.
+        let (dir, snap) = fake_port_with("only-prewarm", "echo {\"is_warmup_run\":true}> prewarm.json", "0");
+        assert_eq!(snap.finished_ok, Some(true), "{:?}", snap.log);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn notices_of_the_dll_reach_the_app() {
+        let file = virage_model::notices::FILE;
+        let (dir, snap) = fake_port(
+            "notices",
+            &format!(
+                "echo {{\"event\":\"settings_mismatch\",\"text\":\"output 4K\"}}>> {file}\r\necho {{\"event\":\"setup_failed\",\"text\":\"hooked by another tool\"}}>> {file}\r\nexit /b 22"
+            ),
+        );
+        assert_eq!(snap.finished_ok, Some(false));
+        assert_eq!(snap.notices.len(), 2, "{:?}", snap.notices);
+        assert!(snap.failure.unwrap().starts_with("Another mod"));
+        assert!(snap.log.iter().any(|l| l == "  WARNING: output 4K"), "{:?}", snap.log);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn sample_profile() -> PortProfile {
@@ -1005,14 +1207,14 @@ mod tests {
                 program: prog.clone(),
                 args: ok_args.clone(),
                 working_dir: None,
-                env: vec![],
+                env: vec![], notes: vec![],
             },
             LaunchStep {
                 label: "step 2".into(),
                 program: prog.clone(),
                 args: ok_args.clone(),
                 working_dir: None,
-                env: vec![],
+                env: vec![], notes: vec![],
             },
         ];
         let snap = SeriesRunner::start(steps, dir.clone(), 0.0).join_for_test();
@@ -1028,7 +1230,7 @@ mod tests {
             program: prog.clone(),
             args: ok_args,
             working_dir: None,
-            env: vec![("VIRAGE_SNAPSHOTS".into(), "true".into())],
+            env: vec![("VIRAGE_SNAPSHOTS".into(), "true".into())], notes: vec![],
         };
         let captured = SeriesRunner::start(vec![capture], dir.clone(), 0.0).join_for_test();
         assert_eq!(captured.finished_ok, Some(true));
@@ -1042,14 +1244,14 @@ mod tests {
                 program: prog.clone(),
                 args: fail_args,
                 working_dir: None,
-                env: vec![],
+                env: vec![], notes: vec![],
             },
             LaunchStep {
                 label: "never reached".into(),
                 program: prog,
                 args: vec![],
                 working_dir: None,
-                env: vec![],
+                env: vec![], notes: vec![],
             },
         ];
         let snap2 = SeriesRunner::start(fail_steps, dir.clone(), 0.0).join_for_test();

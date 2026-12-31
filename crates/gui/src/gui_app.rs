@@ -891,7 +891,11 @@ impl CompanionApp {
     ) -> Result<(), String> {
         check_port_file(&profile.port_exe)?;
         let dir = self.make_series_dir_for(profile, settings)?;
-        let steps = build_launch_plan(profile, settings, &dir)?;
+        let mut steps = build_launch_plan(profile, settings, &dir)?;
+        if let Some(first) = steps.first_mut() {
+            let found = crate::other_mods::scan(Path::new(profile.port_exe.trim()), Path::new(profile.mods_dir.trim()));
+            first.notes = found.messages().into_iter().map(|(_, text)| text).collect();
+        }
         let count = steps.len();
         let pause = settings.between_runs_pause_s;
         self.idle_monitor.set_paused(true);
@@ -1373,6 +1377,16 @@ impl CompanionApp {
                                 &mut prof.label,
                                 true,
                             );
+                        }
+                        changed |= form_field(
+                            ui,
+                            "Environment variables",
+                            "Optional, e.g. LEONIDA_NATIVE=1 (separate several with spaces)",
+                            &mut prof.extra_env,
+                            true,
+                        );
+                        if let Err(why) = crate::orchestrator::parse_env(&prof.extra_env) {
+                            ui.colored_label(p.amber, why);
                         }
 
                         (prof.mods_dir.clone(), prof.game_dir.clone())
@@ -2435,6 +2449,9 @@ impl CompanionApp {
                 progress_bar(ui, p, frac, bar_col);
                 if let Some(message) = &snap.screenshot_warning {
                     screenshot_notice(ui, p, message);
+                }
+                if let Some(why) = &snap.failure {
+                    ui.colored_label(p.rose, why);
                 }
                 ui.add_space(8.0);
 
