@@ -628,8 +628,7 @@ pub struct RunReport {
     pub background: Option<BackgroundLoad>,
     /// The title's settings at the start and the end of the measurement.
     pub settings: SettingsRecord,
-    /// No run was flown in this game process before this one: its shader,
-    /// pipeline and streaming caches started cold.
+    /// No run was flown in this process before this one, regardless of cache state.
     pub first_flight_in_process: bool,
     /// UTC wall time of the measurement's time origin (`elapsed_ms` = 0),
     /// with milliseconds; `None` if the run never reached its measurement.
@@ -946,7 +945,7 @@ pub(crate) fn definitions_for(portwatch: bool) -> Value {
         "warmup": "Frames between the teleport to the route start and the start of the measurement. Excluded from every statistic.",
         "telemetry": format!("Sampled every {TELEMETRY_INTERVAL_S} s during the measurement (samples after the last measured frame are left out): DXGI IDXGIAdapter3::QueryVideoMemoryInfo of this process (local = vram_mb, non-local = shared_vram_mb), GetProcessMemoryInfo working set (process_ram_mb) and private commit (commit_mb). Every *_mb value is in MiB (2^20 bytes). *_peak_mb = maximum of the series; vram_budget_mb / shared_vram_budget_mb = the budget the driver gave at the last sample."),
         "flown_m": "Metres of the route covered by the measurement: speed_kmh / 3.6 x min(route_time_s, duration_s), at most length_m, rounded to 0.1 m.",
-        "first_flight_in_process": "True when no run was flown in this game process before this one: the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it).",
+        "first_flight_in_process": "True when no run was flown in this game process before this one. Includes prewarm runs and does not measure cache state.",
         "measurement_start_utc": "UTC wall time of the measurement's time origin (elapsed_ms = 0) with milliseconds, from a QueryPerformanceCounter / system time pair taken right after the run.",
         "capture_qpc_window": "Monotonic QueryPerformanceCounter measurement window under run.* (qpc_hz, capture_start_qpc_ticks, capture_end_qpc_ticks, capture_start_qpc_ns, capture_end_qpc_ns): external collectors align samples to the half-open interval [capture_start_qpc_ns, capture_end_qpc_ns). Nanoseconds are derived from ticks and qpc_hz in 128-bit integer arithmetic. null when not recorded.",
         "restore_error_m": "Player flights: the distance between the player's position before the run and right after the restore put it back, read in the same script tick as the placement (it shows that the title took the position, not later physics). Camera flights: how far the untouched player moved during the run.",
@@ -1390,7 +1389,7 @@ impl RunReport {
             None => t += "Background: not sampled\n",
         }
         if self.first_flight_in_process && !self.is_warmup_run {
-            t += "COLD START: the first flight of this game process - its caches started cold (warmup_runs = 1 flies a prewarm run first)\n";
+            t += "FIRST FLIGHT in this process, no VIrage prewarm run, cache state unknown (warmup_runs = 1 adds a prewarm run)\n";
         }
         if self.suspected_cold_cache() {
             t += &format!(

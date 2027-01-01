@@ -554,6 +554,9 @@ fn first_flights_are_flagged_in_the_series() {
         .map(|i| {
             let mut r = sample_report(i, 60.0, true);
             r.first_flight_in_process = i == 1;
+            let text = r.to_txt(&c);
+            assert_eq!(text.contains("cache state unknown"), i == 1);
+            assert!(!text.contains("caches started cold"));
             (format!("run_{i:02}.json"), r.to_json(&c))
         })
         .collect();
@@ -562,7 +565,17 @@ fn first_flights_are_flagged_in_the_series() {
     let sum = series::series_summary(&runs, 3, vec![]);
     assert_eq!(sum["comparability"]["cold_start_runs"], json!([1]));
     assert!(sum["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("run 1: first flight of its game process"))), "{:#}", sum["warnings"]);
-    assert!(series::series_txt(&sum).contains(" | COLD START runs 1\n"), "{}", series::series_txt(&sum));
+    assert!(series::series_txt(&sum).contains(" | FIRST FLIGHT runs 1\n"), "{}", series::series_txt(&sum));
+    let mut old = sum.clone();
+    let w = old["warnings"].as_array_mut().unwrap().iter_mut()
+        .find(|w| w.as_str().unwrap().starts_with("run 1: first flight")).unwrap();
+    assert!(w.as_str().unwrap().contains("cache state unknown"));
+    *w = json!("run 1: first flight of its game process; the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it)");
+    old["integrity"]["summary_sha256"] = json!(series::summary_sha256(&old));
+    assert!(verify_series(&old.to_string(), &runs).passed());
+    old["warnings"][0] = json!("run 1: first flight of its game process with edited advice");
+    old["integrity"]["summary_sha256"] = json!(series::summary_sha256(&old));
+    assert_eq!(failed(&verify_series(&old.to_string(), &runs)), vec!["warnings_recomputed"]);
     let v = verify_series(&sum.to_string(), &runs);
     assert!(v.passed(), "{}", v.to_text());
     let wrong = series::series_summary(&runs, 2, vec![]);

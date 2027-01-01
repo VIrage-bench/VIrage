@@ -30,6 +30,9 @@
 use crate::report::StoryIntro;
 use serde_json::{Value, json};
 
+pub(crate) const FIRST_FLIGHT_WARNING: &str =
+    "first flight of its game process, no VIrage prewarm run, cache state unknown (warmup_runs = 1 adds a prewarm run)";
+
 pub const SERIES_SCHEMA: &str = "virage.series";
 /// Legacy v0.1 series summary schema accepted across 1.x (#49).
 pub const LEGACY_SERIES_SCHEMA: &str = "benchflight.series";
@@ -391,7 +394,7 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
     for (_, d) in &sorted {
         if d.get("first_flight_in_process") == Some(&Value::Bool(true)) {
             warnings.push(format!(
-                "run {}: first flight of its game process; the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it)",
+                "run {}: {FIRST_FLIGHT_WARNING}",
                 d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0),
             ));
         }
@@ -575,7 +578,7 @@ pub fn series_txt(sum: &Value) -> String {
             c["system_cleanliness"].as_str().unwrap_or("?"),
             runs_of("elevated_runs").map_or(String::new(), |r| format!(" (runs {r})")),
             c["settings"].as_str().unwrap_or("settings ?"),
-            runs_of("cold_start_runs").map_or(String::new(), |r| format!(" | COLD START runs {r}")),
+            runs_of("cold_start_runs").map_or(String::new(), |r| format!(" | FIRST FLIGHT runs {r}")),
         );
         if let Some(r) = runs_of("story_intro_runs") {
             t += &format!("Story introduction running at the start of runs {r}: a much lighter scene, not comparable\n");

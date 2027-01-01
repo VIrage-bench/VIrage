@@ -60,8 +60,7 @@ use crate::{error, info, log, warn};
 
 /// Set when the module is unloaded; every wait loop checks it.
 pub static STOP: AtomicBool = AtomicBool::new(false);
-/// Runs started in this game process (prewarm runs included): the first
-/// one meets the title's caches cold (`first_flight_in_process`).
+/// Runs started in this process, including prewarm runs. Cache state is independent.
 static FLIGHTS: AtomicU32 = AtomicU32::new(0);
 
 /// Exit codes of the harness (`exit_after_run`).
@@ -2352,10 +2351,10 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
     let first_flight = FLIGHTS.fetch_add(1, Ordering::Relaxed) == 0;
     if first_flight && kind != RunKind::Prewarm {
         warn!(
-            "{}: first flight of this game process: the title's shader, pipeline and streaming caches start cold (warmup_runs = 1 flies a prewarm run first)",
+            "{}: first flight in this process, no VIrage prewarm run, cache state unknown (warmup_runs = 1 adds a prewarm run)",
             kind.stem()
         );
-        ui::warn_panel("First flight of this game: caches start cold (no prewarm run)");
+        ui::warn_panel("First flight, no VIrage prewarm run, cache state unknown");
     }
     ui::set_flying(index);
     ui::beep_start(c.beep);
