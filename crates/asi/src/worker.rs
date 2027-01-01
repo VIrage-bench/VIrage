@@ -33,6 +33,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use virage_model::background::BackgroundLoad;
 use virage_model::config::{Config, RunKind, SHIPPED_INI};
 use virage_model::framegen::FrameGenCheck;
+use virage_model::notices::{self, Kind};
 use virage_model::reasons;
 use virage_model::report::{
     BuildInfo, Integrity, OverlayRecord, QpcWindow, RouteInfo, RunReport, SnapshotEntry,
@@ -1249,8 +1250,45 @@ fn standby_reason(config: &Config, headless: bool) -> Option<&'static str> {
     })
 }
 
+/// Adds a line to the notices file in the series folder the starting program
+/// asked for (`VIRAGE_SERIES_DIR`); without one there is nobody to tell.
+fn post_notice(kind: Kind, text: &str) {
+    if let Some(dir) = &session_config().0.series_dir
+        && let Err(e) = post_notice_in(dir, kind, text)
+    {
+        warn!("notice for the starting program not written: {e}");
+    }
+}
+
+/// What does not match `preset`, for the log and the starting program.
+/// `None` when the run can be rated as far as the settings go.
+///
+/// Before the prewarm run a change can still be on its way into effect, so
+/// only the check before a measured run may say how it ends.
+fn preset_warning(s: &Snapshot, preset: Preset, kind: RunKind) -> Option<String> {
+    let problems = snapshot_problems(s, preset);
+    (!problems.is_empty()).then(|| {
+        format!(
+            "The game's settings do not match the preset {}: {}. The test goes on, but its result {} not be rated.",
+            preset.key(),
+            problems.join("; "),
+            if kind == RunKind::Prewarm { "may" } else { "will" }
+        )
+    })
+}
+
+fn post_notice_in(dir: &Path, kind: Kind, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(notices::FILE))?;
+    file.write_all(notices::line(kind, text).as_bytes())
+}
+
 /// [`standby_reason`] of this session.
 pub(crate) fn standby() -> Option<&'static str> {
+    if crate::second_copy() {
+        return Some("another copy of VIrage is already loaded in this game, so this one steps aside");
+    }
     standby_reason(&session_config().0, HEADLESS)
 }
 
@@ -1310,6 +1348,17 @@ pub fn run() {
     }
     if let Some(why) = standby() {
         info!("standby: {why}; the game runs as if VIrage was not there");
+        if crate::second_copy() {
+            // Folder and file name only, to find the copy.
+            let folder = file_name_of(&paths.root);
+            post_notice(
+                Kind::SecondCopy,
+                &format!(
+                    "VIrage was loaded twice into the game. The copy {} in the folder {folder} stepped aside. Keep only one of them.",
+                    file_name_of(&paths.module)
+                ),
+            );
+        }
         log::flush();
         return;
     }
@@ -1330,6 +1379,7 @@ pub fn run() {
         Err(e) => {
             error!("setup failed: {e}");
             error!("VIrage setup stopped");
+            post_notice(Kind::SetupFailed, &e);
             log::flush();
             ui::set_failed(&e);
             ui::beep_fail(beep_on);
@@ -1590,6 +1640,8 @@ fn setup(
             if h.unwind_registered { "registered" } else { "NOT registered" }
         );
     }
+    // SAFETY: the build was verified above and the module is pinned.
+    unsafe { crate::input_block::install(img.base) };
     let mut sites = check.site_list();
     for s in &prep.boot_sites {
         let name = if s.name.starts_with("boot:") {
@@ -1776,6 +1828,9 @@ impl Drop for DisplayRequest {
 /// pass's note goes into the documents of its own series only.
 fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> bool {
     let _display = DisplayRequest::acquire();
+    // Between runs and passes too: a menu opened there would still be open
+    // when the next run starts.
+    let _input = crate::input_block::begin();
     // A one-pass track still goes through the loop: its pass note (track and
     // part hashes) belongs in its documents.
     if ctx.passes.len() <= 1 && !is_track(&ctx.config) {
@@ -2357,12 +2412,15 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
     match read_settings(&ctx.settings, &Process) {
         Ok(s) => {
             info!("settings before {}: {}", kind.stem(), s.label("FG:?"));
-            if kind != RunKind::Prewarm && c.preset != Preset::Custom {
-                match snapshot_problems(&s, c.preset).as_slice() {
-                    [] => info!("preset {}: the settings in effect match it", c.preset.key()),
-                    problems => {
-                        warn!("preset {}: {}", c.preset.key(), problems.join("; "));
+            // Before the prewarm run too: that is the moment to stop and fix
+            // the settings, not minutes later.
+            if c.preset != Preset::Custom {
+                match preset_warning(&s, c.preset, kind) {
+                    None => info!("preset {}: the settings in effect match it", c.preset.key()),
+                    Some(text) => {
+                        warn!("{text}");
                         ui::warn_panel(format!("The settings differ from preset {}", c.preset.key()));
+                        post_notice(Kind::SettingsMismatch, &text);
                     }
                 }
             }
@@ -3292,6 +3350,11 @@ mod tests {
         assert_eq!(at[0], (first, Phase::Measuring));
         assert!(at[1].0 == last + 1 && at[1].1 != Phase::Measuring, "{at:?}");
         let rec = reads.record();
+        let start = rec.start.as_ref().unwrap();
+        assert_eq!(preset_warning(start, Preset::Custom, RunKind::Prewarm), None);
+        assert!(preset_warning(start, Preset::PortWatchSeriesS, RunKind::Prewarm).unwrap().contains("may not be rated"));
+        let text = preset_warning(start, Preset::PortWatchSeriesS, RunKind::Measured(1)).unwrap();
+        assert!(text.contains("portwatch-series-s: ") && text.contains("expected 1920x1080") && text.contains("not be rated"), "{text}");
         let hair = |s: &Snapshot| s.value("graphics.hairQuality").cloned();
         assert_eq!(hair(rec.start.as_ref().unwrap()), Some(Value::String("High".into())));
         assert_eq!(hair(rec.end.as_ref().unwrap()), Some(Value::String("Ultra".into())));

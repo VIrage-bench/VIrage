@@ -22,6 +22,43 @@ Coroq and Kelvaroq engines, and `tequila.exe`) need the game: set the game folde
 the App starts them as `run <game exe> --execute`. With a port launcher
 (`larp-launcher.exe`, `vodka-launcher.exe`), the App starts it as is.
 
+## The App says why a test stopped
+
+When a port does not start, ends with an error or closes without a result, the
+App shows the reason in plain words on the Test page and in the test's card. The
+exit code and the port's last lines stay in the log. "The port closed without a
+result" often means the chosen `.exe` is a launcher that starts the game and
+closes itself: choose the port's own `.exe`.
+
+## "The game's settings do not match the preset"
+
+The DLL reads the game's settings before the first flight and compares them with
+the preset you chose. The message names each setting that differs, in the game
+and in the App. The test goes on, but its result is not rated. Stop it, correct
+the settings in the port, and start again.
+
+## "VIrage is installed twice" and "Other mods found"
+
+Before a test the App looks into the port's folders for mods. It only reads file
+names, and compares files of the same size with the installed VIrage.
+
+- **Installed twice** (#211): for example one copy in `mods` and one in
+  `plugins`. Remove the copy the message names. If both are loaded anyway, the
+  second one steps aside and the App tells you. Copies of 1.1.2 and older do not
+  know this and get in each other's way.
+- **Other mods**: they can change the result or stop the test. For a fair
+  comparison, take them out of the folder first. VIrage moves nothing itself.
+
+The App warns, but never blocks the start.
+
+## The port needs an environment variable
+
+Enter it in the build's setup under **Environment variables**, as `NAME=value`,
+several separated by a space, a value with spaces in double quotes. Only the
+started port gets them. The log shows the names, never the values. Names that
+start with `VIRAGE_`, `BENCHFLIGHT_` or `BENCHMARK_` are refused, because the App
+sets those itself.
+
 ## "Victory could not write a game save"
 
 **What you see.** The run stops with
@@ -91,6 +128,19 @@ Check that the selected .exe is the built program. Remove run, play and --execut
 the extra arguments. Check the read-only game folder for the selected mode and choose
 a separate mods directory. The profile does not build the executable or change global
 environment variables. A complete flight and clean exit on each port still need validation.
+
+## "Different port .exe files"
+
+Every run records the SHA-256 of the port's `.exe`. The report and the result's
+page show its first characters.
+
+- **One series, different files**: the port was updated between two runs, so the
+  average mixes two builds. Fly the series again.
+- **One name, different files**: two results carry the same port name but were
+  measured with different files. Check that you compare what you meant to.
+
+The same `.exe` is not proof of the same build: some ports keep their code in
+DLLs.
 
 ## NVIDIA shader heap (#200)
 

@@ -138,6 +138,8 @@ pub struct PortProfile {
     /// inside this folder or into any directory containing the title executable.
     pub game_dir: String,
     pub extra_args: String,
+    /// Environment variables for the port: `NAME=value`, separated by spaces.
+    pub extra_env: String,
     pub load_mode: LoadMode,
     pub launch_mode: LaunchMode,
     pub label: String,
@@ -151,6 +153,7 @@ impl Default for PortProfile {
             mods_dir: String::new(),
             game_dir: String::new(),
             extra_args: String::new(),
+            extra_env: String::new(),
             load_mode: LoadMode::ModsFolder,
             launch_mode: LaunchMode::Port,
             label: String::new(),
@@ -166,6 +169,7 @@ impl PortProfile {
             "mods_dir": self.mods_dir,
             "game_dir": self.game_dir,
             "extra_args": self.extra_args,
+            "extra_env": self.extra_env,
             "load_mode": self.load_mode.key(),
             "launch_mode":self.launch_mode.key(),
             "label": self.label,
@@ -180,6 +184,7 @@ impl PortProfile {
             mods_dir: s("mods_dir", ""),
             game_dir: s("game_dir", ""),
             extra_args: s("extra_args", ""),
+            extra_env: s("extra_env", ""),
             launch_mode: LaunchMode::parse(&s("launch_mode","port")),
             load_mode: v
                 .get("load_mode")
@@ -746,6 +751,7 @@ mod tests {
                     mods_dir: r"D:\Ports\Legend\mods".into(),
                     game_dir: r"D:\Games\TitleReadOnly".into(),
                     extra_args: "--windowed --mods-dir mods".into(),
+                    extra_env: "PORT_NATIVE=1".into(),
                     load_mode: LoadMode::ModsFolder,
             launch_mode: LaunchMode::Port,
                     label: "legend-dlss".into(),
@@ -756,6 +762,7 @@ mod tests {
                     mods_dir: r"D:\Ports\Victory\mods".into(),
                     game_dir: r"D:\Games\TitleReadOnly".into(),
                     extra_args: String::new(),
+                    extra_env: String::new(),
                     load_mode: LoadMode::ModsFolder,
             launch_mode: LaunchMode::Port,
                     label: "victory-native".into(),
