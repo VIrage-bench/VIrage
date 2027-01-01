@@ -1640,6 +1640,8 @@ fn setup(
             if h.unwind_registered { "registered" } else { "NOT registered" }
         );
     }
+    // SAFETY: the build was verified above and the module is pinned.
+    unsafe { crate::input_block::install(img.base) };
     let mut sites = check.site_list();
     for s in &prep.boot_sites {
         let name = if s.name.starts_with("boot:") {
@@ -1790,6 +1792,9 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
 /// Flies every pass of the session, one series each, in order. A track
 /// pass's note goes into the documents of its own series only.
 fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> bool {
+    // Between runs and passes too: a menu opened there would still be open
+    // when the next run starts.
+    let _input = crate::input_block::begin();
     // A one-pass track still goes through the loop: its pass note (track and
     // part hashes) belongs in its documents.
     if ctx.passes.len() <= 1 && !is_track(&ctx.config) {

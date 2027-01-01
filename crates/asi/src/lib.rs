@@ -34,6 +34,7 @@ pub mod envlock;
 pub mod game;
 pub mod hook;
 pub mod image;
+mod input_block;
 #[cfg(feature = "interactive")]
 pub mod overlay;
 pub mod player;

@@ -16,10 +16,10 @@ and what is still open.
 - **Port-independent.** No port API is trusted. The mod finds the title
   image itself, verifies the build byte by byte and talks only to the
   title.
-- **Interactive play.** There are two entry detours in title code (camera
-  commit, script tick). Unattended direct boot is described in section 4.
-  No DXGI, D3D12, swap-chain or
-  input hooks. No remote-thread injection. No game file is written. The
+- **Interactive play.** There are three entry detours in title code (camera
+  commit, script tick, input events). Unattended direct boot is described in
+  section 4. No DXGI, D3D12 or swap-chain hooks, and no system-wide input
+  hook. No remote-thread injection. No game file is written. The
   game settings are only read (memory reads, no title call); VIrage
   never changes them and never touches the settings file.
 - **Deterministic.** The same route, the same speed profile, pinned time of
@@ -42,7 +42,7 @@ and what is still open.
 | Rust 2024, `windows-sys` 0.59 | Memory safety outside the few `unsafe` blocks, which are documented one by one (`clippy::undocumented_unsafe_blocks`). No C++ runtime and no hooking library to vendor. |
 | Static CRT (`.cargo/config.toml`: `+crt-static`) | The `.asi` must not need the Visual C++ Redistributable. `tools/package.ps1` checks the import table: no `vcruntime*`, `msvcp*`, `ucrtbase` or `api-ms-win-crt-*`. |
 | `cdylib` + `rlib` | The same code is the DLL and the unit-test library. |
-| Own entry-detour engine (`hook.rs`) | Two hooks with exactly verified prologues need about 300 lines. A general hooking library would bring a disassembler and policies (chaining, trampolines for any prologue) that this mod must not use. |
+| Own entry-detour engine (`hook.rs`) | Three hooks with exactly verified prologues need about 300 lines. A general hooking library would bring a disassembler and policies (chaining, trampolines for any prologue) that this mod must not use. |
 | `model` crate without Windows APIs | Route parsing, statistics, report schema, hashing, verification and HTML are pure functions with full offline coverage. The runner uses the same crate. |
 | MSRV 1.88 | Declared in `Cargo.toml` and enforced by clippy's `incompatible_msrv` lint. The workspace is built and tested with Rust 1.98.1; a CI run with 1.88 itself is still open (`docs/AUDIT.md`). |
 
@@ -121,6 +121,7 @@ tool's hook.
 |---|---|---|
 | `camManager::CommitRenderedFrame` | render | one call per engine frame: the frame clock, and the camera pose of the flight is written into the `camFrame` |
 | `scrThread::UpdateAll` | main, between script ticks | title calls that must run on the game thread: player follow, collision, teleport, time, weather |
+| `FUN_1441CB9E0` (optional) | the title's input update | during a series, throws away the queued keyboard, mouse and gamepad events, so the player cannot open a menu or press a control (`input_block.rs`) |
 
 A hook replaces the first instructions of the function with `jmp rel32` to
 a thunk allocated within ±2 GB. The thunk works in three steps:
@@ -153,6 +154,16 @@ patch is written by `patch_code`, which follows these rules:
 
 Hooks are never removed. Their callbacks check a `disabled` flag that
 setup failures set, and then return at once.
+
+**Player input (`input_block.rs`).** The title applies every input change from
+one queue, once per input update. From the start of a series to its end,
+between runs and passes too, the hook empties that queue. On the first blocked
+update it calls the title's own `FUN_1441C9850` for each device the controls
+listen to, which releases what is held at that moment. Leaving the series in
+any way (end, failure, cancel) gives the input back. VIrage's hotkey, Alt+Tab,
+the window's close button and a port's own overlay do not go through this
+queue. If a checked site does not match or the hook cannot be installed, the
+log says so and runs are flown without the block. The `paused` check stays.
 
 ## 7. Threads and locks (`runtime.rs`)
 
@@ -730,6 +741,7 @@ base `0x140000000`.
 |---|---|---|
 | `camManager::CommitRenderedFrame(camFrame*)` | `0x140F51CB0` | `56 57 48 81 EC F8 00 00 00` |
 | `scrThread::UpdateAll` (called by `CTheScripts::Update` at `0x1429ED097`) | `0x143DEC110` | `41 57 41 56 56 57 53 48 81 EC A0 00 00 00` |
+| `FUN_1441CB9E0`: applies the queued input events (optional) | `0x1441CB9E0` | `41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 78` |
 
 ### Called title functions (never hooked)
 
@@ -741,6 +753,7 @@ base `0x140000000`.
 | `CWeather::FindTypeIndex(hash)` | `0x141CD5210` | `8B 05 BE 0C E7 08 48 85 C0 74 1D` |
 | `MISC::SET_WEATHER_TYPE` implementation | `0x143E950F0` | `56 57 55 53 48 83 EC 28 89 CD B1 01 44 89 CF` |
 | `CWeather::ClearOverride()` | `0x142370E70` | `48 83 EC 28 C5 F0 57 C9 B9 FF FF FF FF 41 B0 01` |
+| `FUN_1441C9850(device)`: releases everything a device holds (optional) | `0x1441C9850` | the 40 bytes in `input_block.rs` |
 
 ### Identity anchors
 

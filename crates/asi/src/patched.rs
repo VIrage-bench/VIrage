@@ -39,7 +39,7 @@ pub fn patched_ranges() -> Vec<PatchedRange> {
     }];
     ranges.extend(direct::SITES.into_iter().map(|s| range("direct_boot", s)));
     ranges.extend(
-        [title::SCR_THREAD_UPDATE_ALL, title::COMMIT_RENDERED_FRAME]
+        [title::SCR_THREAD_UPDATE_ALL, title::COMMIT_RENDERED_FRAME, crate::input_block::APPLY_EVENTS]
             .into_iter()
             .map(|s| range("hook", s)),
     );
