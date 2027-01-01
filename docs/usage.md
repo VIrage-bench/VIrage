@@ -162,6 +162,39 @@ uv run --locked python record.py --track virage-reference `
 - Point the runner at `native\darner.exe`. The downloaded launcher builds that executable, starts it and exits.
 - `DARNER_DEPTH_OF_FIELD` is only needed up to Darner v2026.12.27.01, which turns depth of field back on during a flight and can blur the picture.
 
+For Clancy, start it once from its own launcher, and let it make the Native engine and prepare the shaders. Then use the DLL alone, as in the [launcher contract](launcher.md#start-a-run):
+
+1. Empty Clancy's `mods` folder, next to `bin`. Clancy loads every `.dll` and `.asi` in it, and also those in `bin\mods` and `%LOCALAPPDATA%\clancy\mods`.
+2. Copy `virage.dll` from the `tools` folder of the VIrage zip into `mods`, and the whole `tracks` folder next to it.
+3. In `settings.ini` of Clancy's data folder (`7952987A\settings.ini`), set `motion_blur = off`, `rt_directional_shadows = low` and `rt_local_shadows = low`.
+4. Close the launcher and run the following commands in PowerShell, with a new results folder each time.
+
+~~~powershell
+$clancy = 'D:\Clancy'
+$env:CLANCY_GAME_DIR = 'D:\Game'
+$env:CLANCY_DATA_DIR = 'D:\Clancy\data'
+$env:CLANCY_CACHE_DIR = 'D:\Clancy\cache'
+$env:CLANCY_HOME = $clancy
+$env:CLANCY_DLSS_PATH = "$clancy\bin\dlss"
+$env:CLANCY_RESOLUTION = '3840x2160'
+$env:CLANCY_UPSCALER = 'dlss'
+$env:CLANCY_UPSCALER_SCALE = 'quality'
+$env:CLANCY_FRAME_GENERATION = 'off'
+$env:CLANCY_FRAME_RATE = '1000'
+$env:CLANCY_DEPTH_OF_FIELD = 'off'
+$env:VIRAGE_AUTO = '1'
+$env:VIRAGE_EXIT = '1'
+$env:VIRAGE_PRESET = 'portwatch-series-x'
+$env:VIRAGE_SERIES_DIR = 'D:\Results\clancy-001'
+Start-Process "$clancy\bin\native\clancy-game.exe" -WorkingDirectory "$clancy\bin\native" -Wait
+~~~
+
+- This starts the Native engine, Clancy's default. It takes no arguments. For the other engine, start `bin\clancy.exe` with `run "D:\Game\game_scarlett_master.exe" --execute --console series-x`.
+- `CLANCY_DEPTH_OF_FIELD` is needed with the Native engine of Clancy v3.1.18 and v3.1.19. Without it, Clancy turns depth of field back on during a flight, so the picture stays blurred or switches between sharp and blurred.
+- The data and cache folders are the ones that the launcher uses. With another cache folder, every shader is built again.
+- For the short run of about 4 minutes, use `portwatch-short-series-x` as the preset.
+- Results are in the folder that `VIRAGE_SERIES_DIR` names, and VIrage's log is `mods\VIrage\VIrage.log`.
+
 The runner waits for two background-load samples below the limits. A breach during capture marks the run `contaminated`. Defaults are 15% total CPU and 20% for the busiest GPU engine outside the game. The game is the started process and every process it starts, directly or not (`run.json` `launch.process_tree`), so an engine that a launcher starts, or that starts itself again, is not background load. When the game starts another process during the run that stays for more than a moment, the load counters restart without it. A sample above the limits that may still include it does not mark the run, but counts as unclear: a pass with more unclear than usable samples is `contaminated` too ([Results](results.md#runner-launches)). Each sample lists the processes left out (`game_pids` in `load.jsonl`). Once the port uses a GPU, only that GPU's engines count: on a laptop whose screen hangs off another GPU (NVIDIA Optimus, MSHybrid and similar), the compositor copying the game's frames to the display GPU is load the game itself causes. The port's GPU is the one its busiest 3D engine runs on, and it stays chosen through idle seconds and ties; another GPU replaces it only once the port loads it by at least 10%. Until then every GPU counts. `load.jsonl` records the choice as `render_adapter` and keeps the busiest engine on the other GPUs as `background_gpu_other_adapters_percent`. From the launch on, the CPU load leaves out three of Windows' own processes: `System` and `Memory Compression` mostly page, zero and compress memory for the game, and `dwm`, the desktop compositor, puts its frames on the screen. `load.jsonl` keeps them as `windows_system_cpu_percent`, `windows_memory_compression_cpu_percent` and `windows_dwm_cpu_percent` (`null` when Windows gives no value). `dwm` also draws every other window, so close videos and animated windows for a run. High memory compression means RAM is nearly full, which can slow the game down, so look at it before you compare runs. Adjust them with `--max-background-cpu` and `--max-background-gpu`. The run lasts as long as the process that runs the title, also when the started process ends before it ([Failure codes](failures.md#which-process-is-the-game)). At the end the runner ends the started process, then any process of the game still running. It leaves a program alone that the port only opened, such as a browser with its changelog, and lists it in `run.json` (`launch.left_running`): one with a visible window, outside the folder of `--executable`, that never ran the title, and whatever that program started. During the run its load is left out like the game's; close it before the next run, where it counts as background.
 
 ## Vulkan ports
