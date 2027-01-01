@@ -13,6 +13,7 @@ pub mod analysis;
 pub mod background;
 pub mod collectors;
 pub mod config;
+pub mod exe_id;
 pub mod folder;
 pub mod framegen;
 pub mod html;

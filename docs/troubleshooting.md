@@ -129,6 +129,19 @@ the extra arguments. Check the read-only game folder for the selected mode and c
 a separate mods directory. The profile does not build the executable or change global
 environment variables. A complete flight and clean exit on each port still need validation.
 
+## "Different port .exe files"
+
+Every run records the SHA-256 of the port's `.exe`. The report and the result's
+page show its first characters.
+
+- **One series, different files**: the port was updated between two runs, so the
+  average mixes two builds. Fly the series again.
+- **One name, different files**: two results carry the same port name but were
+  measured with different files. Check that you compare what you meant to.
+
+The same `.exe` is not proof of the same build: some ports keep their code in
+DLLs.
+
 ## NVIDIA shader heap (#200)
 
 Use VIrage-App check-heap with the executable path to query its driver profile.

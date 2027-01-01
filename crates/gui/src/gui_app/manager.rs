@@ -2,6 +2,8 @@
 //! Profile-wide results, individual reports and comparisons.
 use super::*;
 use std::collections::BTreeSet;
+use crate::results::exe_side;
+use virage_model::exe_id;
 use virage_model::html::{LETTERS, MAX_GROUPS};
 use workspace::{action, heading, small, title};
 
@@ -1670,6 +1672,17 @@ impl CompanionApp {
                 r.valid_runs, r.measured_runs, r.seal, e.upscaler
             ),
         );
+        let side = exe_side(r);
+        let exe = exe_id::check(std::slice::from_ref(&side));
+        let line = ui
+            .scope(|ui| small(ui, p, format!("Port .exe file: {}", exe.texts[0])))
+            .response;
+        if !side.full().is_empty() {
+            line.on_hover_text(format!("SHA-256 {}", side.full()));
+        }
+        for warning in &exe.warnings {
+            ui.colored_label(p.amber, warning);
+        }
         if !self.verify_detail_text.is_empty()
             && self.verify_detail_title == dir.display().to_string()
         {
@@ -2035,6 +2048,9 @@ impl CompanionApp {
         }
         for warning in &cmp.warnings {
             ui.colored_label(p.amber, warning);
+        }
+        for note in &cmp.notes {
+            small(ui, p, note);
         }
         for d in cmp.differences.iter().take(5) {
             ui.label(format!("{}    {}", d.setting, d.values.join(" / ")));
