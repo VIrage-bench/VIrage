@@ -987,7 +987,7 @@ impl CompanionApp {
         let mut pic = match s.preset {
             Preset::Standard1080 | Preset::PortWatchSeriesS | Preset::PortWatchShortSeriesS => 0,
             Preset::High1440 => 1,
-            Preset::PortWatchSeriesX | Preset::PortWatchShortSeriesX => 2,
+            Preset::High4k | Preset::PortWatchSeriesX | Preset::PortWatchShortSeriesX => 2,
             _ => 3,
         };
         let mut kind = if s.preset.is_portwatch() {
@@ -1003,11 +1003,8 @@ impl CompanionApp {
                 heading(ui, p, "Picture");
                 if let Some(j) = segments(ui, p, &["1080p", "1440p", "4K"], pic, 43.) {
                     pic = j;
-                    kind = if j == 2 || (j == 0 && old_kind == 1) {
-                        1
-                    } else {
-                        0
-                    };
+                    // PortWatch has no 1440p output.
+                    kind = usize::from(old_kind == 1 && j != 1);
                 }
                 small(
                     ui,
@@ -1016,7 +1013,8 @@ impl CompanionApp {
                         0 if kind == 1 => "720p → 1080p · Series S · RT Low",
                         0 => "1080p · Series S",
                         1 => "1440p · Series X",
-                        2 => "1440p → 4K · Series X · RT Low",
+                        2 if kind == 1 => "1440p → 4K · Series X · RT Low",
+                        2 => "4K · Series X",
                         _ => "Use the port’s own resolution",
                     },
                 );
@@ -1041,14 +1039,7 @@ impl CompanionApp {
         if (pic, kind) != (old_pic, old_kind) {
             // Another picture keeps the chosen PortWatch length.
             let short = s.preset.is_portwatch_short();
-            let next = match (kind, pic) {
-                (2, _) => Preset::Custom,
-                (1, 0) => Preset::PortWatchSeriesS,
-                (1, _) => Preset::PortWatchSeriesX,
-                (_, 0) => Preset::Standard1080,
-                _ => Preset::High1440,
-            };
-            s.select_preset(next.with_portwatch_length(short));
+            s.select_preset(preset_for(kind, pic).with_portwatch_length(short));
         }
         ui.add_space(18.);
         heading(ui, p, "Length");
@@ -1240,4 +1231,26 @@ fn shader_heap_is_advisory_only_when_known_and_low() {
     assert!(!shader_heap_note(None).0);
     assert!(shader_heap_note(Some(1024 * 1048576)).0);
     assert!(!shader_heap_note(Some(2048 * 1048576)).0);
+}
+
+/// The preset for the two choices: `kind` 0 Standard, 1 PortWatch, 2 Custom;
+/// `pic` 0 1080p, 1 1440p, 2 4K, 3 none.
+fn preset_for(kind: usize, pic: usize) -> Preset {
+    match (kind, pic) {
+        (2, _) => Preset::Custom,
+        (1, 0) => Preset::PortWatchSeriesS,
+        (1, _) => Preset::PortWatchSeriesX,
+        (_, 0) => Preset::Standard1080,
+        (_, 2) => Preset::High4k,
+        _ => Preset::High1440,
+    }
+}
+
+#[test]
+fn a_picture_size_never_switches_to_portwatch_by_itself() {
+    let standard = [0, 1, 2, 3].map(|pic| preset_for(0, pic));
+    assert_eq!(standard, [Preset::Standard1080, Preset::High1440, Preset::High4k, Preset::High1440]);
+    assert_eq!(preset_for(1, 2), Preset::PortWatchSeriesX);
+    assert_eq!(preset_for(1, 0), Preset::PortWatchSeriesS);
+    assert_eq!(preset_for(2, 2), Preset::Custom);
 }
