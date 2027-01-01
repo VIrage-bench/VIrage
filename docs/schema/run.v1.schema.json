@@ -643,7 +643,7 @@
       "type": ["object","null"],
       "required": ["source","power_limit_w","default_power_limit_w","non_default_limit","columns","samples","summary"],
       "properties": {
-        "source": {"const":"nvml"},
+        "source": {"enum":["nvml","amd_adl"]},
         "power_limit_w": {"type":["number","null"],"minimum":0},
         "default_power_limit_w": {"type":["number","null"],"minimum":0},
         "non_default_limit": {"type":["boolean","null"]},
