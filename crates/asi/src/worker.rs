@@ -510,6 +510,7 @@ pub struct Extras {
     pub telemetry: Telemetry,
     pub background: Option<BackgroundLoad>,
     pub frame_generation: FrameGenCheck,
+    pub present_interval_ticks: Vec<u64>,
     /// The title's settings at the start and the end of the measurement,
     /// and the prewarm run this run follows.
     pub settings: SettingsRecord,
@@ -624,6 +625,7 @@ impl Context {
             environment_restored: restore.environment,
             telemetry: extras.telemetry,
             frame_generation: extras.frame_generation,
+            present_interval_ticks: extras.present_interval_ticks,
             background: extras.background,
             settings: extras.settings,
             first_flight_in_process: extras.first_flight_in_process,
@@ -2205,13 +2207,14 @@ impl Samplers {
 
 /// The frame-generation check of a finished run: presents of the process in
 /// the measured QPC window against the title frames recorded in it.
-fn frame_generation_check(trace: &Result<PresentTrace, TraceError>, result: &RunResult) -> FrameGenCheck {
+fn presentation_checks(trace: &Result<PresentTrace, TraceError>, result: &RunResult) -> (FrameGenCheck, Vec<u64>) {
+    let unavailable = |reason: &str| (FrameGenCheck::unavailable(reason), Vec::new());
     let trace = match trace {
         Ok(t) => t,
-        Err(e) => return FrameGenCheck::unavailable(e.status()),
+        Err(e) => return unavailable(&e.status()),
     };
     let (Some(start), Some(end)) = (result.measure_start_qpc, result.measure_end_qpc) else {
-        return FrameGenCheck::unavailable("no measured window");
+        return unavailable("no measured window");
     };
     let c = trace.count(start as i64, end as i64, PRESENT_COUNT_WAIT);
     let foreign = trace.foreign_events();
@@ -2219,15 +2222,15 @@ fn frame_generation_check(trace: &Result<PresentTrace, TraceError>, result: &Run
         warn!("frame-generation check: {foreign} events of other processes passed the process filter (dropped unread)");
     }
     if c.lost == u64::MAX {
-        return FrameGenCheck::unavailable("the ETW session could not be queried for lost events");
+        return unavailable("the ETW session could not be queried for lost events");
     }
     if !c.complete() {
-        return FrameGenCheck::unavailable(format!(
+        return unavailable(&format!(
             "the ETW session lost events ({} dropped, {} lost)",
             c.dropped, c.lost
         ));
     }
-    FrameGenCheck::measured(c.presented, c.swap_chains, result.frames.len() as u64)
+    (FrameGenCheck::measured(c.presented, c.swap_chains, result.frames.len() as u64), c.interval_ticks)
 }
 
 /// Flies one run. Everything that allocates, enumerates or starts a session
@@ -2501,7 +2504,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
                 end_ticks,
             });
         let (telemetry, background) = samplers.map_or_else(|| (Telemetry::default(), None), Samplers::finish);
-        let frame_generation = frame_generation_check(&trace, &result);
+        let (frame_generation, present_interval_ticks) = presentation_checks(&trace, &result);
         drop(trace);
         let settings = settings.record();
         for (edge, read) in [("start", &settings.start), ("end", &settings.end)] {
@@ -2542,6 +2545,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
                 telemetry,
                 background,
                 frame_generation,
+                present_interval_ticks,
                 settings,
                 first_flight_in_process: first_flight,
                 measurement_start_utc,

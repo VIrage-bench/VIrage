@@ -963,6 +963,19 @@
         }
       }
     },
+    "dxgi_present_pacing": {
+      "type": "object",
+      "description": "Consecutive DXGI Present start gaps on the unique busiest swap chain, including generated presents. Divide interval_ticks by run.qpc_hz for seconds.",
+      "required": ["interval_ticks", "p99_ms", "worst_ms", "gaps_over_50_ms", "gaps_over_100_ms"],
+      "properties": {
+        "interval_ticks": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 0}},
+        "p99_ms": {"type": "number", "minimum": 0},
+        "worst_ms": {"type": "number", "minimum": 0},
+        "gaps_over_50_ms": {"type": "integer", "minimum": 0},
+        "gaps_over_100_ms": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
     "frame_generation": {
       "type": "object",
       "description": "Frame-generation check: pictures the process presented per title frame in the measured window, from the DXGI runtime's own ETW events (Present_Start 42 / PresentMultiplaneOverlay_Start 55, this process only). No hook and no DXGI object of the title is touched. Recomputed by the verifier from its own counts; title_frames must equal the CSV rows.",

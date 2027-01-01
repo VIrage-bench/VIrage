@@ -57,6 +57,19 @@ Compare `complete` runs with the same scene, settings and equivalent initial sta
 
 Exclude runs with `diagnostic: true` from performance comparisons.
 
+## DXGI Present pacing
+
+The optional `dxgi_present_pacing` field measures time between DXGI Present
+starts on the unique busiest swap chain. Both calls must fall in the
+frame-generation check's `(start, end]` window. Each entry in `interval_ticks`
+is in QPC ticks at `run.qpc_hz`. The verifier checks the interval count,
+total span, p99, worst gap and counts strictly above 50 and 100 ms.
+
+Generated presents are included. These are call times. They cannot establish
+when a picture reached the screen and do not enter the native score. Missing
+ETW access, loss, timeout, an ambiguous chain or insufficient timestamps leave
+this section absent. Older reports remain valid.
+
 ## Time windows and large integers
 
 Every capture window is given in QueryPerformanceCounter nanoseconds

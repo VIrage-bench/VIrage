@@ -1150,6 +1150,19 @@ fn check_frame_generation(v: &mut Verification, doc: &Value, rows: u64) {
         v.add("frame_generation", false, "frame_generation member malformed");
         return;
     };
+    if let Some(stored) = doc.get("dxgi_present_pacing") {
+        let recompute = || {
+            let window = report::QpcWindow {
+                qpc_hz: doc["run"]["qpc_hz"].as_u64()?,
+                start_ticks: doc["run"]["capture_start_qpc_ticks"].as_u64()?,
+                end_ticks: doc["run"]["capture_end_qpc_ticks"].as_u64()?,
+            };
+            let ticks: Vec<_> = stored["interval_ticks"].as_array()?.iter().map(Value::as_u64).collect::<Option<_>>()?;
+            crate::framegen::pacing(&ticks, window, &fg)
+        };
+        v.add("dxgi_present_pacing", recompute().is_some_and(|p| json_close(&p, stored)),
+            "DXGI gap statistics recomputed from in-window QPC intervals and present count");
+    }
     let recomputed = fg.to_json();
     if !json_close(&recomputed, &doc["frame_generation"]) {
         v.add("frame_generation", false, "stored ratio / multiplier / verdict differ from the stored counts");
@@ -1899,6 +1912,53 @@ pub(crate) mod tests {
         rows[spike_row] = rows[spike_row].replacen(",25.0000,", ",16.6667,", 1);
         let edited = rows.join("\n") + "\n";
         fails(&json, edited.as_bytes(), Some(route.as_bytes()), "top_spikes");
+    }
+
+    #[test]
+    fn dxgi_gaps_are_verified_separately_from_title_frames() {
+        let c = Config::default();
+        let mut rep = sample_report(1, 60., true);
+        rep.qpc_window = Some(report::QpcWindow { qpc_hz: 1000, start_ticks: 100, end_ticks: 1100 });
+        rep.frame_generation = FrameGenCheck::measured(6, 1, 3);
+        let before = rep.to_json(&c);
+        assert!(before.get("dxgi_present_pacing").is_none());
+        rep.present_interval_ticks = vec![1, 50, 51, 100, 101];
+        let doc = rep.to_json(&c);
+        let p = &doc["dxgi_present_pacing"];
+        assert_eq!(p["gaps_over_50_ms"], 3);
+        assert_eq!(p["gaps_over_100_ms"], 1);
+        assert_eq!(p["worst_ms"], 101.0);
+        assert_eq!(p["p99_ms"], 101.0);
+        assert_eq!(doc["frame_generation"], before["frame_generation"]);
+        for key in ["avg_fps", "p99_ms", "worst_ms", "hitches_50ms"] {
+            assert!(doc[key].is_number());
+            assert_eq!(doc[key], before[key]);
+        }
+        assert_eq!(doc["settings"]["seal"], before["settings"]["seal"]);
+        assert!(rep.to_txt(&c).contains("DXGI Present start gaps"));
+        let verify = |d: &Value| {
+            let mut v = Verification::default();
+            check_frame_generation(&mut v, d, 3);
+            v.passed()
+        };
+        assert!(verify(&doc) && verify(&before));
+        let mut steady = rep.clone();
+        steady.present_interval_ticks = vec![16; 5];
+        let even = steady.to_json(&c);
+        assert!(verify(&even));
+        assert_eq!(even["dxgi_present_pacing"]["gaps_over_50_ms"], 0);
+        assert_eq!(even["frame_generation"], doc["frame_generation"]);
+        for (field, bad) in [
+            ("worst_ms", json!(1)), ("gaps_over_50_ms", json!(0)),
+            ("interval_ticks", json!([1, 2])), ("interval_ticks", json!([1000, 0, 0, 0, 0])),
+            ("interval_ticks", json!([u64::MAX, 1, 1, 1, 1])),
+        ] {
+            let mut edited = doc.clone();
+            edited["dxgi_present_pacing"][field] = bad;
+            assert!(!verify(&edited), "{field}");
+        }
+        rep.frame_generation = FrameGenCheck::unavailable("missing ETW access");
+        assert!(rep.to_json(&c).get("dxgi_present_pacing").is_none());
     }
 
     #[test]
