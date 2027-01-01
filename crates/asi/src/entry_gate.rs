@@ -98,7 +98,7 @@ pub fn load_gate() -> LoadGate {
 ///
 /// The headless build may have `exit_after_run` from its ini, so there the
 /// request to start is enough.
-fn unattended_hint() -> bool {
+pub(crate) fn unattended_hint() -> bool {
     let set = |a: &str, b: &str| flag_on(std::env::var_os(a), std::env::var_os(b));
     set("VIRAGE_AUTO", "BENCHFLIGHT_AUTO")
         && (cfg!(not(feature = "interactive")) || set("VIRAGE_EXIT", "BENCHFLIGHT_EXIT"))

@@ -18,6 +18,7 @@ pub mod framegen;
 pub mod html;
 pub mod gpu;
 pub mod math;
+pub mod notices;
 pub mod port_settings;
 pub mod privacy;
 pub mod reasons;

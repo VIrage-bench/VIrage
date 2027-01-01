@@ -25,6 +25,8 @@ pub(super) struct Workspace {
     pub reversed: bool,
     pub matching: bool,
     pub toast: Option<std::time::Instant>,
+    /// Other mods of a build, looked for again every few seconds.
+    mods_seen: std::collections::HashMap<(String, String), (std::time::Instant, crate::other_mods::Found)>,
     pub(super) plans: Vec<(PortProfile, RunSettings, String, Result<(), String>)>,
 }
 
@@ -658,13 +660,83 @@ impl CompanionApp {
         }
     }
 
-    fn show_shader_heap(&mut self, ui: &mut Ui, p: &Palette, selected: &[usize]) {
+    /// The state of the test and what to know about it. It keeps its height
+    /// from the start of a test to its end: the page below must not move when
+    /// a message comes in or the test ends.
+    fn run_status(&mut self, ui: &mut Ui, p: &Palette, snap: &crate::orchestrator::ExecutionSnapshot) {
+        let done = snap.finished_ok == Some(true);
+        let (state, color) = if snap.running {
+            (format!("Running step {} of {}", snap.current_step, snap.total_steps), p.text_primary)
+        } else if snap.cancelled {
+            ("Test cancelled".into(), p.rose)
+        } else if done {
+            ("Test finished".into(), p.emerald)
+        } else {
+            ("Test failed".into(), p.rose)
+        };
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(150., 34.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(150.);
+                ui.add(egui::Label::new(RichText::new(state).color(color)).truncate());
+            });
+            if action(ui, p, "View results", !snap.running, false) {
+                self.go(Tab::Results);
+            }
+            if action(ui, p, "Execution log", true, false) {
+                self.workspace.queue_open = true;
+            }
+        });
+        let mut messages: Vec<String> = Vec::new();
+        if !snap.running && !snap.cancelled && !done {
+            messages.push(
+                snap.failure
+                    .clone()
+                    .or_else(|| snap.log.iter().rev().find(|l| l.contains("FAILED") || l.contains("ERROR:")).cloned())
+                    .unwrap_or_else(|| "Check the execution log.".into()),
+            );
+        }
+        // The run goes on: a mismatch only costs the rating, and Cancel test is
+        // on this page. A failed setup is the failure already named.
+        messages.extend(
+            snap.notices.iter().filter(|n| n.kind != virage_model::notices::Kind::SetupFailed).map(|n| n.text.clone()),
+        );
+        messages.extend(snap.screenshot_warning.clone());
+        let text = messages.join("\n");
+        let font = font_regular(13.);
+        let height = 2. * ui.fonts_mut(|f| f.row_height(&font)) + 2.;
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let failed = !snap.running && !snap.cancelled && !done;
+        let mut job = egui::text::LayoutJob::simple(text.clone(), font, if failed { p.rose } else { p.amber }, rect.width());
+        job.wrap.max_rows = 2;
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(rect.min, galley, p.amber);
+        if !text.is_empty() {
+            response.on_hover_text(text);
+        }
+    }
+
+    /// While a test runs, the folders are not looked through again and again.
+    fn show_other_mods(&mut self, ui: &mut Ui, p: &Palette, selected: &[usize], running: bool) {
+        for profile in selected.iter().filter_map(|i| self.config.profiles.get(*i)) {
+            let key = (profile.port_exe.trim().to_owned(), profile.mods_dir.trim().to_owned());
+            let old = self.workspace.mods_seen.get(&key).is_none_or(|(at, _)| !running && at.elapsed() > Duration::from_secs(5));
+            if old {
+                let found = crate::other_mods::scan(Path::new(&key.0), Path::new(&key.1));
+                self.workspace.mods_seen.insert(key.clone(), (std::time::Instant::now(), found));
+            }
+            for (serious, text) in self.workspace.mods_seen[&key].1.messages() {
+                ui.colored_label(if serious { p.rose } else { p.amber }, format!("{} · {text}", profile.name));
+            }
+        }
+    }
+
+    fn show_shader_heap(&mut self, ui: &mut Ui, p: &Palette, selected: &[usize], running: bool) {
         for i in selected {
             let Some(profile) = self.config.profiles.get(*i) else {
                 continue;
             };
             let path = Path::new(profile.port_exe.trim());
-            if !path.is_file() {
+            if !self.workspace.heap_cache.contains_key(path) && !path.is_file() {
                 continue;
             }
             let bytes = *self
@@ -680,7 +752,7 @@ impl CompanionApp {
             }
         }
         if !self.workspace.heap_cache.is_empty()
-            && ui.small_button("Refresh driver settings").clicked()
+            && ui.add_enabled(!running, egui::Button::new("Refresh driver settings").small()).clicked()
         {
             self.workspace.heap_cache.clear();
         }
@@ -832,43 +904,8 @@ impl CompanionApp {
                 }
             });
         });
-        if let Some(run) = &self.runner {
-            let snap = run.snapshot();
-            let text = if snap.running {
-                format!("Running step {} of {}", snap.current_step, snap.total_steps)
-            } else if snap.cancelled {
-                "Test cancelled".into()
-            } else if snap.finished_ok == Some(true) {
-                "Test finished".into()
-            } else {
-                snap.log
-                    .iter()
-                    .rev()
-                    .find(|l| l.contains("FAILED") || l.contains("error:"))
-                    .cloned()
-                    .unwrap_or_else(|| "Test failed. Check the execution log.".into())
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    if snap.running {
-                        p.text_primary
-                    } else if snap.finished_ok == Some(true) {
-                        p.emerald
-                    } else {
-                        p.rose
-                    },
-                    text,
-                );
-                if !snap.running && action(ui, p, "View results", true, false) {
-                    self.go(Tab::Results);
-                }
-                if action(ui, p, "Execution log", true, false) {
-                    self.workspace.queue_open = true;
-                }
-            });
-            if let Some(msg) = snap.screenshot_warning {
-                screenshot_notice(ui, p, &msg);
-            }
+        if let Some(snap) = self.runner.as_ref().map(SeriesRunner::snapshot) {
+            self.run_status(ui, p, &snap);
         }
         ui.add_space(19.);
         let narrow = ui.available_width() < 685.;
@@ -982,12 +1019,12 @@ impl CompanionApp {
         {
             self.config.selected_profile = next;
         }
-        if !running && !self.queue_running && !self.queue_waiting_idle
-            && !self.workspace.builds.is_empty()
-        {
+        if !self.workspace.builds.is_empty() {
             ui.add_space(6.);
             let selected = self.workspace.builds.iter().copied().collect::<Vec<_>>();
-            self.show_shader_heap(ui, p, &selected);
+            let running = running || self.queue_running || self.queue_waiting_idle;
+            self.show_other_mods(ui, p, &selected, running);
+            self.show_shader_heap(ui, p, &selected, running);
         }
         ui.add_space(20.);
         let before = self.config.settings.clone();
@@ -1173,7 +1210,9 @@ impl CompanionApp {
             .iter()
             .filter(|j| j.status == QueueStatus::Pending)
             .count();
-        let open = self.workspace.queue_open || running || self.queue_running;
+        // Opened by a test, it stays open when the test ends.
+        self.workspace.queue_open |= running || self.queue_running;
+        let open = self.workspace.queue_open;
         if disclosure(
             ui,
             p,

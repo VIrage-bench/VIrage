@@ -601,6 +601,68 @@ mod interaction {
         }
     }
 
+    /// A test ends by itself, and messages come in while it runs. None of it
+    /// may move the page.
+    #[cfg(windows)]
+    #[test]
+    fn the_test_page_stands_still_when_a_test_ends() {
+        use crate::calm::tests::reading;
+        let step = |code: &str| crate::orchestrator::LaunchStep {
+            label: "s".into(),
+            program: "cmd.exe".into(),
+            args: vec!["/c".into(), "ping -n 4 127.0.0.1 >nul & exit".into(), code.into()],
+            working_dir: None,
+            env: vec![],
+            notes: vec![],
+        };
+        for (code, opened_by_hand) in [("0", true), ("0", false), ("3", false)] {
+            let root = super::tests::Temp::new(&format!("test_end_{code}_{opened_by_hand}"));
+            let ctx = egui::Context::default();
+            let mut app = build_library(&ctx, &root, 2);
+            app.tab = Tab::Benchmark;
+            app.workspace.queue_open = opened_by_hand;
+            app.workspace.builds = [0].into_iter().collect();
+            let dir = root.0.join("Build 00");
+            fs::write(dir.join("VIrage.asi"), "v").unwrap();
+            fs::write(dir.join("trainer.asi"), "x").unwrap();
+            fs::write(dir.join("port.exe"), "x").unwrap();
+            app.config.profiles[0].port_exe = dir.join("port.exe").display().to_string();
+            app.config.profiles[0].mods_dir = dir.display().to_string();
+            let widths = [560., 720., 1500.];
+            let labels = ["Other mods", "Refresh driver settings", "Execution log", "Picture", "Length", "Queue, background load and log", "Background CPU", "Test queue", "The queue is"];
+            let places = |app: &mut CompanionApp| {
+                app.idle_monitor.feed(vec![Ok(reading(1., Some(1.)))]);
+                widths.map(|w| {
+                    render_at_size(&ctx, app, Vec2::new(w, 3000.), vec![]);
+                    let parts = render_at_size(&ctx, app, Vec2::new(w, 3000.), vec![]);
+                    labels.map(|l| parts.iter().find(|(s, _)| s.contains(l)).unwrap_or_else(|| panic!("no {l} at {w}: {parts:?}")).1.y)
+                })
+            };
+            let series = root.0.join("series");
+            fs::create_dir_all(&series).unwrap();
+            app.runner = Some(SeriesRunner::start(vec![step(code)], series.clone(), 0.));
+            let during = places(&mut app);
+            let long = "The game's settings do not match the preset. ".repeat(12);
+            fs::write(
+                series.join(virage_model::notices::FILE),
+                virage_model::notices::line(virage_model::notices::Kind::SettingsMismatch, &long),
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            let running = |app: &CompanionApp| app.runner.as_ref().unwrap().is_running();
+            assert!(running(&app) && !app.runner.as_ref().unwrap().snapshot().notices.is_empty());
+            assert_eq!(places(&mut app), during, "a message came in, exit code {code}");
+            while running(&app) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(places(&mut app), during, "the test ended, exit code {code}");
+            app.queue_running = true;
+            assert_eq!(places(&mut app), during, "the queue runs");
+            app.queue_waiting_idle = true;
+            assert_eq!(places(&mut app), during, "the queue waits");
+        }
+    }
+
     #[test]
     fn comparison_names_and_metrics_precede_the_settings_review() {
         let root = super::tests::Temp::new("same_build");
