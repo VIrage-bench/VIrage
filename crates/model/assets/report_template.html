@@ -352,6 +352,10 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     </div>
     <p class="hint">Game settings are read from memory at the start and end of every measurement: FAIR MATCH holds only when every valid run of every build used identical graphics settings.</p>
     <div class="scroll" id="compare"></div>
+    <details id="pacing-section" hidden><summary>DXGI Present start gaps</summary>
+      <p>Includes generated presents and the gaps before the first and after the last Present in the measured window. Call timing differs from display timing and native frame times.</p>
+      <div class="scroll" id="pacing"></div>
+    </details>
     <details><summary>GPU sensors and power limits</summary>
       <p class="hint">Per measured run · Mean / peak on the graphics card. Missing channels have no estimate.</p>
       <div class="scroll" id="sensors"></div>
@@ -1245,6 +1249,22 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
       body.append(row);
     });
     host.replaceChildren(controls, el('table', { class: 'many' }, el('thead', null, head), body));
+  }
+  function buildPacing() {
+    const runs = RUNS.filter(r => !r.prewarm && r.present_pacing);
+    if (!runs.length) return;
+    const head = el('tr');
+    for (const text of ['Build / run', 'FG', 'P99 ms', 'Worst ms', '> 50 ms', '> 100 ms']) head.append(el('th', { text }));
+    const body = el('tbody');
+    for (const r of runs) {
+      const p = r.present_pacing;
+      const name = sideName(r.group) + ' · ' + r.index + (r.valid && r.verified !== false ? '' : ' (check run)');
+      const row = el('tr');
+      for (const text of [name, r.fg, fmt(p.p99_ms, 2), fmt(p.worst_ms, 2), p.over_50, p.over_100]) row.append(el('td', { text: String(text) }));
+      body.append(row);
+    }
+    document.getElementById('pacing').replaceChildren(el('table', null, el('thead', null, head), body));
+    document.getElementById('pacing-section').hidden = false;
   }
   function buildSensors() {
     const header = el('tr');
@@ -2191,6 +2211,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
   buildPasses();
   buildCollectors();
   buildRuns();
+  buildPacing();
   buildSensors();
   buildDefs();
   buildFooter();

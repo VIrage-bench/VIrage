@@ -17,6 +17,29 @@ pub const METHOD: &str = "etw_dxgi_present_events";
 /// the smallest one (one picture per frame) twice.
 pub const FG_RATIO_THRESHOLD: f64 = 1.5;
 
+/// DXGI call spacing is supplementary. The frame-generation ratio, score
+/// and native frame statistics never include these intervals.
+pub(crate) fn pacing(ticks: &[u64], window: crate::report::QpcWindow, fg: &FrameGenCheck) -> Option<Value> {
+    let span = window.end_ticks.checked_sub(window.start_ticks)?;
+    // N Present starts split (start, end] into N + 1 gaps. The first
+    // Present must be after start, but the last may coincide with end.
+    if !fg.ok() || fg.swap_chains? == 0 || window.qpc_hz == 0
+        || ticks.len() < 2 || ticks[0] == 0 || fg.presented? != (ticks.len() - 1) as u64
+        || ticks.iter().copied().try_fold(0_u64, u64::checked_add)? != span
+    {
+        return None;
+    }
+    let ms: Vec<_> = ticks.iter().map(|&t| t as f64 * 1000.0 / window.qpc_hz as f64).collect();
+    let stats = crate::stats::compute(&ms)?;
+    Some(json!({
+        "interval_ticks": ticks,
+        "p99_ms": crate::report::round(stats.p99_ms, 4),
+        "worst_ms": crate::report::round(stats.worst_ms, 4),
+        "gaps_over_50_ms": stats.hitches_50ms,
+        "gaps_over_100_ms": stats.hitches_100ms,
+    }))
+}
+
 /// The verdict for one window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameGenEstimate {

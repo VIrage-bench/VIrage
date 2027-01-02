@@ -1154,6 +1154,19 @@ fn check_frame_generation(v: &mut Verification, doc: &Value, rows: u64) {
         v.add("frame_generation", false, "frame_generation member malformed");
         return;
     };
+    if let Some(stored) = doc.get("dxgi_present_pacing") {
+        let recompute = || {
+            let window = report::QpcWindow {
+                qpc_hz: doc["run"]["qpc_hz"].as_u64()?,
+                start_ticks: doc["run"]["capture_start_qpc_ticks"].as_u64()?,
+                end_ticks: doc["run"]["capture_end_qpc_ticks"].as_u64()?,
+            };
+            let ticks: Vec<_> = stored["interval_ticks"].as_array()?.iter().map(Value::as_u64).collect::<Option<_>>()?;
+            crate::framegen::pacing(&ticks, window, &fg)
+        };
+        v.add("dxgi_present_pacing", recompute().is_some_and(|p| json_close(&p, stored)),
+            "DXGI gaps must cover the full QPC window and match the Present count and stored statistics");
+    }
     let recomputed = fg.to_json();
     if !json_close(&recomputed, &doc["frame_generation"]) {
         v.add("frame_generation", false, "stored ratio / multiplier / verdict differ from the stored counts");
@@ -1913,6 +1926,66 @@ pub(crate) mod tests {
         rows[spike_row] = rows[spike_row].replacen(",25.0000,", ",16.6667,", 1);
         let edited = rows.join("\n") + "\n";
         fails(&json, edited.as_bytes(), Some(route.as_bytes()), "top_spikes");
+    }
+
+    #[test]
+    fn dxgi_gaps_are_verified_separately_from_title_frames() {
+        let c = Config::default();
+        let mut rep = sample_report(1, 60., true);
+        rep.qpc_window = Some(report::QpcWindow { qpc_hz: 1000, start_ticks: 100, end_ticks: 415 });
+        rep.frame_generation = FrameGenCheck::measured(6, 1, 3);
+        let before = rep.to_json(&c);
+        assert!(before.get("dxgi_present_pacing").is_none());
+        rep.present_interval_ticks = vec![50, 1, 51, 100, 12, 101, 0];
+        let doc = rep.to_json(&c);
+        let p = &doc["dxgi_present_pacing"];
+        assert_eq!(p["gaps_over_50_ms"], 3);
+        assert_eq!(p["gaps_over_100_ms"], 1);
+        assert_eq!(p["worst_ms"], 101.0);
+        assert_eq!(p["p99_ms"], 101.0);
+        assert_eq!(doc["frame_generation"], before["frame_generation"]);
+        for key in ["avg_fps", "p99_ms", "worst_ms", "hitches_50ms"] {
+            assert!(doc[key].is_number());
+            assert_eq!(doc[key], before[key]);
+        }
+        assert_eq!(doc["settings"]["seal"], before["settings"]["seal"]);
+        assert!(rep.to_txt(&c).contains("DXGI Present start gaps (includes window edges"));
+        let verify = |d: &Value| {
+            let mut v = Verification::default();
+            check_frame_generation(&mut v, d, 3);
+            v.passed()
+        };
+        assert!(verify(&doc) && verify(&before));
+        let mut steady = rep.clone();
+        steady.present_interval_ticks = vec![45; 7];
+        let even = steady.to_json(&c);
+        assert!(verify(&even));
+        assert_eq!(even["dxgi_present_pacing"]["gaps_over_50_ms"], 0);
+        assert_eq!(even["frame_generation"], doc["frame_generation"]);
+        // A single Present still splits the measured window into two gaps.
+        let mut single = rep.clone();
+        single.frame_generation = FrameGenCheck::measured(1, 1, 3);
+        single.present_interval_ticks = vec![215, 100];
+        let one = single.to_json(&c);
+        assert_eq!(one["dxgi_present_pacing"]["worst_ms"], 215.0);
+        assert_eq!(one["dxgi_present_pacing"]["gaps_over_100_ms"], 1);
+        assert!(verify(&one));
+        for (field, bad) in [
+            ("worst_ms", json!(1)), ("gaps_over_50_ms", json!(0)),
+            // Same summary, but a missing edge, a Present at the excluded
+            // start, or a span one tick short or long.
+            ("interval_ticks", json!([50, 1, 51, 100, 12, 101])),
+            ("interval_ticks", json!([0, 1, 51, 100, 12, 101, 50])),
+            ("interval_ticks", json!([50, 1, 51, 100, 11, 101, 0])),
+            ("interval_ticks", json!([50, 1, 51, 100, 13, 101, 0])),
+            ("interval_ticks", json!([u64::MAX, 1, 51, 100, 12, 101, 51])),
+        ] {
+            let mut edited = doc.clone();
+            edited["dxgi_present_pacing"][field] = bad;
+            assert!(!verify(&edited), "{field}");
+        }
+        rep.frame_generation = FrameGenCheck::unavailable("missing ETW access");
+        assert!(rep.to_json(&c).get("dxgi_present_pacing").is_none());
     }
 
     #[test]

@@ -314,6 +314,10 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
             "shared_vram_budget_mb": d.pointer("/telemetry/shared_vram_budget_mb").cloned().unwrap_or(Value::Null),
         },
         "gpu_sensors":d.get("gpu_sensors"),
+        "present_pacing": d.get("dxgi_present_pacing").map(|p| json!({
+            "p99_ms": p["p99_ms"], "worst_ms": p["worst_ms"],
+            "over_50": p["gaps_over_50_ms"], "over_100": p["gaps_over_100_ms"],
+        })),
         "sys": system_json(d),
     })
 }
@@ -866,6 +870,11 @@ mod tests {
         let make = |idx: u32, fg: u64, cpu: Option<f64>| {
             let mut rep = sample_report(idx, 60.0, true);
             rep.frame_generation = crate::framegen::FrameGenCheck::measured(3600 * fg, 1, 3600);
+            if fg == 2 {
+                rep.qpc_window = Some(crate::report::QpcWindow { qpc_hz: 1000, start_ticks: 0, end_ticks: 60000 });
+                rep.present_interval_ticks = vec![8; 7200];
+                rep.present_interval_ticks.push(2400);
+            }
             rep.background = cpu.map(|c| crate::background::tests::sample_load(c, Some(400.0)));
             ReportRun {
                 group: "A".into(),
@@ -881,6 +890,12 @@ mod tests {
         let r = &d["runs"];
         assert_eq!((r[0]["fg"].as_str(), r[0]["clean"].as_str(), r[0]["clean_text"].as_str()), (Some("FG:Off"), Some("CLEAN"), Some("CLEAN")));
         assert_eq!(r[1]["fg"], json!("FG:x2"));
+        assert!(r[0]["present_pacing"].is_null());
+        assert_eq!(r[1]["present_pacing"]["p99_ms"], 8.0);
+        assert_eq!(r[1]["present_pacing"]["worst_ms"], 2400.0);
+        assert_eq!(r[1]["present_pacing"]["over_50"], 1);
+        assert_eq!(r[1]["present_pacing"]["over_100"], 1);
+        assert!(r[1]["present_pacing"].get("interval_ticks").is_none());
         assert_eq!(r[1]["clean"], json!("ELEVATED_BACKGROUND_LOAD"));
         assert!(r[1]["clean_text"].as_str().unwrap().starts_with("ELEVATED_BACKGROUND_LOAD ("), "{}", r[1]["clean_text"]);
         assert_eq!((r[2]["clean"].clone(), r[2]["clean_text"].as_str()), (Value::Null, Some("not sampled")));
