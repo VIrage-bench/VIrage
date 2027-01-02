@@ -66,6 +66,13 @@ track before it starts the game.
 
 ## What a run does
 
+During a track, VIrage asks Windows to keep the display awake. This helps
+avoid frame stalls when a long automated flight crosses the display idle
+timeout. The request ends when the track finishes or is cancelled. It does
+not change your power plan. If Windows refuses, VIrage logs a warning and
+continues the flight. Start with the display on. Waking a sleeping display
+mid-flight can still interrupt presentation.
+
 1. The runner waits for the PC to be idle (`--max-background-cpu`, `--max-background-gpu`, `--idle-timeout`), creates the run folder in `runs/` and an empty data folder for the game inside it.
 2. It starts the port with the game and loads `virage.dll`, the VIrage DLL, into it: into whichever process of the port runs the title's code, the started one or one it starts (a launcher's engine child, or an engine that starts itself again). A port that reads a DLL list (`VICTORY_LOAD_DLLS`, `KELVAROQ_LOAD_DLLS` or `--load-dlls-env`) loads the same file a little earlier; with `--mods-dir` the port loads it from its mods folder instead.
 3. Once the game is in memory, `virage.dll` changes it there, never on disk, and only on build 1.0.2.1:

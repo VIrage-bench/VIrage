@@ -1788,9 +1788,45 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
     }
 }
 
+// A camera flight does not reset Windows' display idle timer. A display
+// transition during a long track can stall presentation across several
+// frames. Keep one request on VIrage's dedicated worker, outside the hooks.
+// Execution state belongs to this thread, so the guard must stay here.
+struct DisplayRequest {
+    previous: u32,
+    _thread: std::marker::PhantomData<*mut ()>,
+}
+
+impl DisplayRequest {
+    fn acquire() -> Option<Self> {
+        use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
+        // SAFETY: documented flags for the calling thread only.
+        let previous = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED) };
+        if previous == 0 {
+            warn!("display request failed, continuing the track");
+            return None;
+        }
+        info!("requested an awake display for this track");
+        Some(Self { previous, _thread: std::marker::PhantomData })
+    }
+}
+
+impl Drop for DisplayRequest {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Power::{ES_CONTINUOUS, SetThreadExecutionState};
+        // SAFETY: restore the state returned on this worker, including on cancellation.
+        if unsafe { SetThreadExecutionState(ES_CONTINUOUS | self.previous) } == 0 {
+            warn!("could not restore the worker's display request");
+        } else {
+            info!("track display request released");
+        }
+    }
+}
+
 /// Flies every pass of the session, one series each, in order. A track
 /// pass's note goes into the documents of its own series only.
 fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> bool {
+    let _display = DisplayRequest::acquire();
     // Between runs and passes too: a menu opened there would still be open
     // when the next run starts.
     let _input = crate::input_block::begin();
@@ -2693,6 +2729,26 @@ mod standby_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn track_display_request_restores_the_worker_state_on_early_return() {
+        use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
+        // Use a fresh thread so the test cannot change the test runner's requests.
+        std::thread::spawn(|| {
+            let cancelled = || -> Result<(), ()> {
+                let _display = super::DisplayRequest::acquire().expect("display request");
+                // SAFETY: reapply the same flags to read the old state on this thread.
+                let during = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED) };
+                assert_ne!(during & ES_DISPLAY_REQUIRED, 0);
+                Err(())
+            };
+            assert!(cancelled().is_err());
+            // SAFETY: read and clear the test thread's state before it exits.
+            let after = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+            assert_ne!(after, 0);
+            assert_eq!(after & ES_DISPLAY_REQUIRED, 0);
+        }).join().unwrap();
+    }
+
     use super::*;
     use crate::engine::tests::{FREQ, Sim, plan};
     use virage_model::config::OverlayMode;
