@@ -925,7 +925,7 @@ mod ui {
             v.harness = c.auto_start;
             v.plan = c.run_plan();
             v.runs_total = c.series_runs.unwrap_or(c.measured_runs);
-            v.warmup_s = ctx.route.route.warmup_s;
+            v.warmup_s = ctx.route.route.warmup_s + ctx.route.route.run_up_s;
             v.duration_s = ctx.route.route.duration_s;
             v.pause_s = c.between_runs_pause_s;
         });
@@ -1412,13 +1412,14 @@ fn setup(
     }
     let env = effective_env(&config, &route.route);
     info!(
-        "route {} ({}, {:.0} m, {:.1} km/h, {} s, warm-up {} s), time {}, weather {}, depth of field {}",
+        "route {} ({}, {:.0} m, {:.1} km/h, {} s, warm-up {} s, run-up {} s), time {}, weather {}, depth of field {}",
         route.route.name,
         config.route.display(),
         route.length_m,
         route.route.speed_mps(route.length_m) * 3.6,
         route.route.duration_s,
         route.route.warmup_s,
+        route.route.run_up_s,
         env.time.map_or_else(|| "as the title has it".to_owned(), |(h, m)| format!("{h:02}:{m:02}")),
         env.weather.as_deref().unwrap_or("as the title has it"),
         if env.disable_dof { "off" } else { "as the title has it" }

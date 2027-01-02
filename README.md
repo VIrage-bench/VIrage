@@ -122,7 +122,7 @@ Direct boot (no save, no menus) works on every port marked **Works**, through th
 ## What you see in your results
 
 ### Included routes
-- **`city_60s.flight`** (default): 60-second city flight carrying the player along for realistic world streaming. It speeds up to 100 km/h within the first 2 seconds (not in the v1.1.2 downloads, which start at full speed); don't compare its results with runs from before that change.
+- **`city_60s.flight`** (default): 60-second city flight carrying the player along for realistic world streaming. The camera gets up to speed before the measurement starts (2-second run-up; the v1.1.2 downloads jump to full speed at the first measured frame), so don't compare its results with runs from before that change.
 - **`city_30s_smoke.flight`**: quick 30-second check.
 - **`city_60s_camera.flight`** / **`city_60s_reverse.flight`** / **`city_brickell_50kmh_60s.flight`**: camera-only, reverse, and street-speed city routes.
 - **`night_fog_60s.flight`** / **`static_gpu_30s.flight`**: night/fog lighting load and fixed-camera GPU stress test.

@@ -289,6 +289,16 @@ pub trait PoseSource: Send + Sync + std::fmt::Debug {
 pub trait ScenarioPass: PoseSource {
     fn name(&self) -> &str;
     fn warmup_s(&self) -> f64;
+    /// Seconds the camera moves towards the start after the warm-up and
+    /// before the measurement (`0.0` = the pass starts from standing).
+    fn run_up_s(&self) -> f64 {
+        0.0
+    }
+    /// Camera pose `t_s` seconds into the run-up; at its end, and for a pass
+    /// without one, the pose at pass time 0.
+    fn run_up_pose(&self, _t_s: f64) -> Pose {
+        self.sample(0.0)
+    }
     fn fov_deg(&self) -> Option<f32>;
     fn player_mode(&self) -> PlayerMode;
     fn disable_dof(&self) -> bool;
@@ -304,6 +314,15 @@ pub trait ScenarioPlan: Send + Sync {
     fn track_sha256(&self) -> &str;
     fn pass_count(&self) -> usize;
     fn pass(&self, index: usize) -> Option<&dyn ScenarioPass>;
+}
+
+/// Camera pose `t_s` seconds into the run-up of a route: on the way to the
+/// start, already looking where the flight looks there.
+pub fn route_run_up_pose(route: &FlightRoute, spline: &ArcSpline, t_s: f64) -> Pose {
+    Pose {
+        pos: spline.before_start(route.run_up_gap_m(t_s, spline.total_len())),
+        forward: spline.sample_forward(0.0, route.look_ahead_m, route.pitch_deg),
+    }
 }
 
 /// Adapter wrapping a BenchFlight [`FlightRoute`], its [`ArcSpline`] and
@@ -358,7 +377,7 @@ impl PoseSource for FlightPass {
     }
 
     fn sample(&self, t_s: f64) -> Pose {
-        let s = self.route.distance_m(t_s, self.spline.total_len());
+        let s = t_s.clamp(0.0, self.route.duration_s) * self.speed_mps();
         Pose {
             pos: self.spline.sample_pos(s),
             forward: self
@@ -375,6 +394,14 @@ impl ScenarioPass for FlightPass {
 
     fn warmup_s(&self) -> f64 {
         self.route.warmup_s
+    }
+
+    fn run_up_s(&self) -> f64 {
+        self.route.run_up_s
+    }
+
+    fn run_up_pose(&self, t_s: f64) -> Pose {
+        route_run_up_pose(&self.route, &self.spline, t_s)
     }
 
     fn fov_deg(&self) -> Option<f32> {
@@ -1090,6 +1117,7 @@ mod tests {
             assert_eq!(pass.disable_dof(), route.disable_dof);
             assert!(pass.checkpoints_s().is_empty());
 
+            let speed = route.speed_mps(spline.total_len());
             for t_s in [
                 -1.0,
                 0.0,
@@ -1101,7 +1129,7 @@ mod tests {
                 route.duration_s,
                 route.duration_s + 5.0,
             ] {
-                let s = route.distance_m(t_s, spline.total_len());
+                let s = t_s.clamp(0.0, route.duration_s) * speed;
                 let expected = Pose {
                     pos: spline.sample_pos(s),
                     forward: spline.sample_forward(s, route.look_ahead_m, route.pitch_deg),

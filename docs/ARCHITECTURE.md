@@ -232,12 +232,17 @@ acknowledgements and the worker. Its phases:
    cold-cache check. It fails with `world_not_settled` when it has not
    ended after `warmup_s` + 60 s, and with `weather_not_applied` when the
    title does not know the requested weather.
+
+   A route with `run_up_s` (`city_60s`: 2 s) hovers behind its start
+   instead, straight back along the direction of the first metres, and the
+   warm-up ends with the run-up: the camera speeds up to the route's speed
+   (as a smoothstep) and reaches the start with it. The distance is half of
+   what full speed covers in that time, 27.8 m for `city_60s`. Streaming
+   waits hold the camera. A pause or a stall puts it back to the waiting
+   point and starts the warm-up over. The run-up is not measured, and the
+   60 s limit is extended by its length.
 2. **Measuring.** One sample per engine frame, deduplicated by the title's
-   frame QPC stamp. A route with `ramp_s` (`city_60s`: 2 s) starts from
-   standing and reaches its full speed within that time, as a smoothstep;
-   these frames are measured like all others. Every other route flies at
-   full speed from the first frame. Route time advances with frame time,
-   except during
+   frame QPC stamp. Route time advances with frame time, except during
    streaming waits (`sys_pause` bit `0x02`), which freeze the route and are
    kept as frames. A user, menu or system pause, an engine stall, a
    streaming wait over `max_streaming_pause_ms` (or any wait with

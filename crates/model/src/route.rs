@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `.flight` route files and the arc-length spline they are flown along.
+//! `.flight` route files and the constant-speed arc-length spline.
 //!
 //! The format is line based and compatible with the Legend `tools/bench`
 //! routes: `key value` directives, `wp x y z` waypoints, `#` comments.
@@ -14,18 +14,19 @@ pub const MAX_ROUTE_BYTES: u64 = 1 << 20;
 const MAX_WAYPOINTS: usize = 4096;
 const MAX_DURATION_S: f64 = 600.0;
 const MAX_WARMUP_S: f64 = 120.0;
+const MAX_RUN_UP_S: f64 = 10.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlightRoute {
     pub name: String,
     pub warmup_s: f64,
+    /// Run-up in seconds (0 = none): the camera waits in the warm-up behind
+    /// the route start and speeds up to the route's speed on the way to it,
+    /// so the measurement starts there in motion ([`FlightRoute::run_up_gap_m`]).
+    pub run_up_s: f64,
     pub duration_s: f64,
     /// `0.0` = derive the speed from the spline length (`speed_kmh auto`).
     pub speed_kmh: f64,
-    /// Seconds the camera takes from standing to full speed at the start of
-    /// the measurement (`ramp_s`, see [`distance_m`]). `0.0` = full speed
-    /// from the first frame.
-    pub ramp_s: f64,
     /// `None` keeps the title's field of view.
     pub fov_deg: Option<f32>,
     pub pitch_deg: f32,
@@ -58,9 +59,9 @@ impl FlightRoute {
         let mut route = Self {
             name: "unnamed".to_owned(),
             warmup_s: 8.0,
+            run_up_s: 0.0,
             duration_s: 30.0,
             speed_kmh: 100.0,
-            ramp_s: 0.0,
             fov_deg: Some(58.0),
             pitch_deg: -7.0,
             look_ahead_m: 20.0,
@@ -131,6 +132,12 @@ impl FlightRoute {
                         return Err(format!("line {n}: warmup_s must be in 0..={MAX_WARMUP_S}"));
                     }
                 }
+                ["run_up_s", v] => {
+                    route.run_up_s = f64v(v)?;
+                    if !(0.0..=MAX_RUN_UP_S).contains(&route.run_up_s) {
+                        return Err(format!("line {n}: run_up_s must be in 0..={MAX_RUN_UP_S}"));
+                    }
+                }
                 ["duration_s", v] => {
                     route.duration_s = f64v(v)?;
                     if !(route.duration_s > 0.0 && route.duration_s <= MAX_DURATION_S) {
@@ -149,12 +156,6 @@ impl FlightRoute {
                         return Err(format!("line {n}: speed_kmh must be in 0..=1000"));
                     }
                     speed_explicit = true;
-                }
-                ["ramp_s", v] => {
-                    route.ramp_s = f64v(v)?;
-                    if route.ramp_s < 0.0 {
-                        return Err(format!("line {n}: ramp_s must be 0 or more"));
-                    }
                 }
                 ["fov", "keep" | "title" | "default"] => route.fov_deg = None,
                 ["fov", v] => {
@@ -232,11 +233,8 @@ impl FlightRoute {
                 return Err(format!("more than {MAX_WAYPOINTS} waypoints"));
             }
         }
-        if route.ramp_s > route.duration_s {
-            return Err(format!("ramp_s must not be longer than duration_s ({} s)", route.duration_s));
-        }
-        if route.ramp_s > 0.0 && (route.static_camera || !route.camera_path.is_empty()) {
-            return Err("ramp_s needs a route flown along `wp` waypoints".to_owned());
+        if route.run_up_s > 0.0 && (route.static_camera || !route.camera_path.is_empty()) {
+            return Err("run_up_s needs a route flown along `wp` waypoints".to_owned());
         }
         if !route.camera_path.is_empty() {
             if route.static_camera || route.player_flight {
@@ -329,38 +327,27 @@ impl FlightRoute {
             .map(|yaw| forward_from_pitch_yaw(self.pitch_deg.to_radians(), yaw.to_radians()))
     }
 
-    /// Full speed in m/s for a spline of `total_len` metres (reached after
-    /// `ramp_s`).
+    /// Effective speed in m/s for a spline of `total_len` metres.
     pub fn speed_mps(&self, total_len: f64) -> f64 {
         if self.static_camera {
             0.0
         } else if self.speed_kmh > 0.0 {
             self.speed_kmh / 3.6
         } else {
-            total_len / (self.duration_s - self.ramp_s / 2.0)
+            total_len / self.duration_s
         }
     }
 
-    /// Metres flown at route time `t_s` (held at `duration_s`) on a spline of
-    /// `total_len` metres. The engine, the verifier and the reports all use
-    /// this one, so they agree on where the camera is.
-    pub fn distance_m(&self, t_s: f64, total_len: f64) -> f64 {
-        distance_m(t_s.clamp(0.0, self.duration_s), self.speed_mps(total_len), self.ramp_s)
-    }
-}
-
-/// Metres covered after `t_s` seconds when the speed rises from 0 to
-/// `speed_mps` within `ramp_s` seconds and then stays there. The rise is a
-/// smoothstep: no jump in speed and none in acceleration at either end. It
-/// costs half the distance of `ramp_s` seconds at full speed.
-pub fn distance_m(t_s: f64, speed_mps: f64, ramp_s: f64) -> f64 {
-    if ramp_s <= 0.0 {
-        t_s * speed_mps
-    } else if t_s >= ramp_s {
-        (t_s - ramp_s / 2.0) * speed_mps
-    } else {
-        let x = t_s / ramp_s;
-        speed_mps * ramp_s * x * x * x * (1.0 - x / 2.0)
+    /// Metres still to go to the route start, `t_s` seconds into the run-up.
+    /// The speed rises from 0 to the route's speed as a smoothstep (no jerk
+    /// at either end), so the whole run-up is half the distance that full
+    /// speed would cover in `run_up_s`. 0 without a run-up and after it.
+    pub fn run_up_gap_m(&self, t_s: f64, total_len: f64) -> f64 {
+        if self.run_up_s <= 0.0 || t_s >= self.run_up_s {
+            return 0.0;
+        }
+        let x = (t_s / self.run_up_s).max(0.0);
+        self.speed_mps(total_len) * self.run_up_s * (0.5 - x * x * x * (1.0 - x / 2.0))
     }
 }
 
@@ -485,6 +472,16 @@ impl ArcSpline {
 
     pub fn total_len(&self) -> f64 {
         self.total_len
+    }
+
+    /// The point `gap_m` metres before the start, straight back along the
+    /// direction the curve starts in.
+    pub fn before_start(&self, gap_m: f64) -> Vec3 {
+        let p0 = self.points[0];
+        match self.points.iter().find_map(|&p| (p - p0).normalize()) {
+            Some(dir) if gap_m > 0.0 => p0 - dir.scale(gap_m as f32),
+            _ => p0,
+        }
     }
 
     /// Position at arc length `s` (clamped to the ends).
@@ -643,13 +640,55 @@ mod tests {
         let r = FlightRoute::parse(SHIPPED[0].1).unwrap();
         assert_eq!(r.name, "city_60s");
         assert!(r.player_flight && r.disable_dof);
-        assert_eq!((r.warmup_s, r.duration_s, r.speed_kmh, r.ramp_s), (10.0, 60.0, 100.0, 2.0));
+        assert_eq!((r.warmup_s, r.duration_s, r.speed_kmh), (10.0, 60.0, 100.0));
+        assert_eq!(r.run_up_s, 2.0);
         assert_eq!(r.time_of_day, Some((15, 0)));
         assert_eq!(r.weather.as_deref(), Some("am_clear"));
         assert_eq!(r.waypoints.len(), 17);
         assert_eq!(r.waypoints[0], Vec3::new(-432.0, 737.0, 5.5));
         assert_eq!(r.waypoints[16], Vec3::new(-720.0, -1025.0, 5.5));
         assert!(r.ignored.is_empty());
+    }
+
+    #[test]
+    fn the_run_up_ends_at_the_route_start_at_full_speed() {
+        let r = FlightRoute::parse(SHIPPED[0].1).unwrap();
+        let sp = ArcSpline::build(&r.waypoints).unwrap();
+        let (len, v) = (sp.total_len(), 100.0 / 3.6);
+        let gap = |t: f64| r.run_up_gap_m(t, len);
+        assert!((gap(0.0) - v).abs() < 1e-9, "100 km/h and 2 s: {} m", gap(0.0));
+        assert_eq!((gap(2.0), gap(5.0)), (0.0, 0.0));
+        assert_eq!(gap(-1.0), gap(0.0));
+        // Speed: from 0 to the route's speed, never falling, never above it.
+        let (h, mut last) = (0.001, 0.0);
+        for i in 0..2000 {
+            let speed = (gap(f64::from(i) * h) - gap(f64::from(i + 1) * h)) / h;
+            assert!(speed >= last - 1e-6 && speed <= v + 1e-6, "{i}: {last} -> {speed}");
+            last = speed;
+        }
+        assert!((last - v).abs() < 0.01, "{last}");
+        // The waiting point is straight behind the start, on its tangent.
+        let p = sp.before_start(gap(0.0));
+        assert!((f64::from(p.dist(r.waypoints[0])) - v).abs() < 1e-3, "{p:?}");
+        let (back, ahead) = (r.waypoints[0] - p, sp.sample_pos(1.0) - r.waypoints[0]);
+        assert!(back.normalize().unwrap().dot(ahead.normalize().unwrap()) > 0.9999);
+        assert_eq!(sp.before_start(0.0), sp.sample_pos(0.0));
+    }
+
+    #[test]
+    fn a_run_up_is_optional_bounded_and_only_for_flown_waypoints() {
+        let wps = "wp 0 0 0\nwp 0 100 0\n";
+        let r = FlightRoute::parse(wps).unwrap();
+        assert_eq!((r.run_up_s, r.run_up_gap_m(0.0, 100.0)), (0.0, 0.0));
+        for bad in ["-1", "10.1", "nan", "x"] {
+            assert!(FlightRoute::parse(&format!("run_up_s {bad}\n{wps}")).is_err(), "{bad}");
+        }
+        let e = FlightRoute::parse("mode static_camera\nrun_up_s 2\nyaw_deg 0\nwp 0 0 0\n").unwrap_err();
+        assert!(e.contains("run_up_s"), "{e}");
+        let cam = "mode camera\nspeed_kmh auto\nduration_s 1\ncam 0 0 0 0 0 0\ncam 1 0 5 0 0 0\n";
+        FlightRoute::parse(cam).unwrap();
+        let e = FlightRoute::parse(&format!("run_up_s 2\n{cam}")).unwrap_err();
+        assert!(e.contains("run_up_s"), "{e}");
     }
 
     #[test]
@@ -667,7 +706,7 @@ mod tests {
                 assert!(r.static_forward().is_some(), "{file}");
             } else {
                 let sp = ArcSpline::build(&r.waypoints).unwrap();
-                let needed = r.distance_m(r.duration_s, sp.total_len());
+                let needed = r.speed_mps(sp.total_len()) * r.duration_s;
                 assert!(
                     sp.total_len() + 1.0 >= needed,
                     "{file}: {} m < {needed} m",
@@ -676,62 +715,6 @@ mod tests {
             }
             assert!(r.ignored.is_empty(), "{file}: {:?}", r.ignored);
         }
-    }
-
-    /// The default city flight starts from standing and reaches 100 km/h
-    /// after 2 s, without a jump in speed on the way.
-    #[test]
-    fn city_60s_speeds_up_smoothly_within_two_seconds() {
-        let r = FlightRoute::parse(SHIPPED[0].1).unwrap();
-        let len = ArcSpline::build(&r.waypoints).unwrap().total_len();
-        let full = 100.0 / 3.6;
-        let dt = 0.001;
-        let speed = |t: f64| (r.distance_m(t + dt, len) - r.distance_m(t, len)) / dt;
-        assert_eq!(r.distance_m(0.0, len), 0.0);
-        assert!(speed(0.0) < 0.001, "{}", speed(0.0));
-        assert!((speed(1.0 - dt / 2.0) - full / 2.0).abs() < 1e-3, "half the speed after half the ramp");
-        let mut before = speed(0.0);
-        for i in 1..3000 {
-            let v = speed(f64::from(i) * dt);
-            // 1.5 x the mean acceleration (full / 2 s) at most.
-            assert!(v >= before - 1e-6 && v - before <= 1.5 * full / 2.0 * dt + 1e-6, "step {i}: {before} -> {v}");
-            before = v;
-        }
-        for t in [2.0, 2.5, 30.0, 59.9] {
-            assert!((speed(t) - full).abs() < 1e-6, "{t} s: {}", speed(t));
-        }
-        // One second of full speed is lost, and the end is held.
-        assert!((r.distance_m(60.0, len) - 59.0 * full).abs() < 1e-9);
-        assert_eq!(r.distance_m(75.0, len), r.distance_m(60.0, len));
-        assert_eq!(r.distance_m(-1.0, len), 0.0);
-    }
-
-    #[test]
-    fn routes_without_a_ramp_fly_as_before() {
-        for (file, text) in &SHIPPED[1..] {
-            let r = FlightRoute::parse(text).unwrap();
-            assert_eq!(r.ramp_s, 0.0, "{file}");
-            for t in [0.0, 0.01, 1.0, 7.3, r.duration_s] {
-                assert_eq!(r.distance_m(t, 1700.0).to_bits(), (t * r.speed_mps(1700.0)).to_bits(), "{file} {t}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_ramp_is_checked_and_an_automatic_speed_still_covers_the_route() {
-        let base = "duration_s 10\nwp 0 0 5\nwp 100 0 5\n";
-        let r = FlightRoute::parse(&format!("{base}speed_kmh auto\nramp_s 4\n")).unwrap();
-        assert!((r.distance_m(10.0, 100.0) - 100.0).abs() < 1e-9);
-        assert!((r.speed_mps(100.0) - 12.5).abs() < 1e-9);
-        for (bad, needle) in [("ramp_s -1", "ramp_s"), ("ramp_s 10.5", "duration_s"), ("ramp_s x", "invalid number")] {
-            let e = FlightRoute::parse(&format!("{base}{bad}\n")).unwrap_err();
-            assert!(e.contains(needle), "{bad}: {e}");
-        }
-        let fixed = "mode static_camera\nduration_s 30\nwp 10 20 5\nlook_at 10 120 5\nramp_s 2\n";
-        assert!(FlightRoute::parse(fixed).unwrap_err().contains("ramp_s"));
-        let cam = "mode camera\nduration_s 5\ncam 0 1 2 3 0 0\ncam 5 9 2 3 0 90\n";
-        assert!(FlightRoute::parse(cam).is_ok());
-        assert!(FlightRoute::parse(&format!("{cam}ramp_s 2\n")).unwrap_err().contains("ramp_s"));
     }
 
     #[test]

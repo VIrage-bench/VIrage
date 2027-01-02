@@ -9,7 +9,8 @@
 //! * `Warmup`: the camera hovers at the route start (cut on the first
 //!   frames), environment lock and player follow are established; ends after
 //!   `warmup_s` of unpaused time, with the last second free of streaming
-//!   waits. Never measured; summarized for the cold-cache check.
+//!   waits. A route with a run-up hovers behind its start instead and then
+//!   speeds up to it. Never measured; summarized for the cold-cache check.
 //! * `Measuring`: one sample per engine frame (dedup by the title's frame QPC
 //!   stamp); route time advances with frame time except during streaming
 //!   waits; a user/menu/system pause, an engine stall, a too long streaming
@@ -28,7 +29,7 @@ use virage_model::reasons;
 use virage_model::report::{FrameSample, StoryIntro};
 use virage_model::route::{ArcSpline, FlightRoute};
 pub use virage_model::scenario::Pose;
-use virage_model::scenario::{PlayerMode, ScenarioPass};
+use virage_model::scenario::{PlayerMode, ScenarioPass, route_run_up_pose};
 
 use crate::envlock::EnvTarget;
 use crate::player::{BEHIND_M, follow_target};
@@ -85,9 +86,9 @@ impl Plan {
         let route = FlightRoute {
             name: pass.name().to_owned(),
             warmup_s: pass.warmup_s(),
+            run_up_s: pass.run_up_s(),
             duration_s: pass.duration_s(),
             speed_kmh: 0.0,
-            ramp_s: 0.0,
             fov_deg: pass.fov_deg(),
             pitch_deg: 0.0,
             look_ahead_m: 1.0,
@@ -138,6 +139,19 @@ impl Plan {
         self.pass.as_ref().map_or(self.route.warmup_s, |p| p.warmup_s())
     }
 
+    pub fn run_up_s(&self) -> f64 {
+        self.pass.as_ref().map_or(self.route.run_up_s, |p| p.run_up_s())
+    }
+
+    /// Camera pose `t_s` seconds into the run-up; without one, [`Plan::pose`]
+    /// at 0, where every warm-up ends.
+    pub fn run_up_pose(&self, t_s: f64) -> Pose {
+        match &self.pass {
+            Some(pass) => pass.run_up_pose(t_s),
+            None => route_run_up_pose(&self.route, &self.spline, t_s),
+        }
+    }
+
     pub fn fov_deg(&self) -> Option<f32> {
         self.pass.as_ref().map_or(self.route.fov_deg, |p| p.fov_deg())
     }
@@ -162,7 +176,7 @@ impl Plan {
         if let Some(pass) = &self.pass {
             return pass.sample(t_s);
         }
-        let s = self.route.distance_m(t_s, self.spline.total_len());
+        let s = t_s.clamp(0.0, self.route.duration_s) * self.speed_mps();
         Pose {
             pos: self.spline.sample_pos(s),
             forward: self
@@ -372,6 +386,9 @@ pub struct Engine {
     warm_t_ms: f64,
     warm_quiet_ms: f64,
     warm_total_ms: f64,
+    /// Time into the run-up, the last part of the warm-up; `None` while the
+    /// camera still waits.
+    run_up_t_s: Option<f64>,
     cut_left: u8,
     warmup: WarmupSummary,
     frames: Vec<FrameSample>,
@@ -492,8 +509,9 @@ impl Engine {
             kind: plan.map(|p| p.kind),
             frames_seen: self.frames_seen,
             measured_frames: self.frames.len(),
-            warmup_t_s: self.warm_t_ms / 1000.0,
-            warmup_s: plan.map_or(0.0, Plan::warmup_s),
+            warmup_t_s: (self.warm_t_ms / 1000.0).min(plan.map_or(0.0, Plan::warmup_s))
+                + self.run_up_t_s.unwrap_or(0.0),
+            warmup_s: plan.map_or(0.0, |p| p.warmup_s() + p.run_up_s()),
             route_t_s: self.route_t_s,
             duration_s: plan.map_or(0.0, Plan::duration_s),
             measure_start_qpc: self.measure_start_qpc,
@@ -605,11 +623,10 @@ impl Engine {
     }
 
     fn warmup_frame(&mut self, f: &FrameInput, dt_ms: f64) -> Option<CameraWrite> {
-        let (pose, roll_rad, warmup_s, fov, dof) = {
+        let (roll_rad, warmup_s, run_up_s, fov, dof) = {
             let p = self.plan.as_ref()?;
-            (p.pose(0.0), p.roll_rad(0.0), p.warmup_s(), p.fov_deg(), p.disable_dof())
+            (p.roll_rad(0.0), p.warmup_s(), p.run_up_s(), p.fov_deg(), p.disable_dof())
         };
-        self.set_pose(pose, roll_rad);
         self.warmup.push(dt_ms, f.sys_pause);
         self.warm_total_ms += dt_ms;
         let stalled = dt_ms > MAX_FRAME_MS;
@@ -623,15 +640,28 @@ impl Engine {
             // Only unpaused time of running frames counts.
             self.warm_t_ms = 0.0;
             self.warm_quiet_ms = 0.0;
+            if self.run_up_t_s.take().is_some() {
+                // Back to the waiting point, for a whole new run-up.
+                self.cut_left = CUT_FRAMES;
+            }
         } else {
             self.warm_t_ms += dt_ms;
+            if let Some(t) = self.run_up_t_s.as_mut()
+                && f.sys_pause & STREAMING_BIT == 0
+            {
+                // Streaming waits hold the camera, as in the measurement. The
+                // last step ends on the start: the measured distance begins there.
+                *t = (*t + dt_ms / 1000.0).min(run_up_s);
+            }
             self.warm_quiet_ms = if f.sys_pause & STREAMING_BIT != 0 {
                 0.0
             } else {
                 self.warm_quiet_ms + dt_ms
             };
         }
-        if self.warm_total_ms > (warmup_s + SETTLE_LIMIT_S) * 1000.0 {
+        let pose = self.plan.as_ref()?.run_up_pose(self.run_up_t_s.unwrap_or(0.0));
+        self.set_pose(pose, roll_rad);
+        if self.warm_total_ms > (warmup_s + run_up_s + SETTLE_LIMIT_S) * 1000.0 {
             self.note(format!(
                 "world did not settle: warm-up ran {:.1} s (paused, streaming or player not in place)",
                 self.warm_total_ms / 1000.0
@@ -643,7 +673,20 @@ impl Engine {
         if cut {
             self.cut_left -= 1;
         }
-        if !cut && self.warm_t_ms >= warmup_s * 1000.0 && self.warm_quiet_ms >= QUIET_MS && self.script_ready() {
+        let at_start = match self.run_up_t_s {
+            Some(t) => t >= run_up_s,
+            None => {
+                let ready = !cut
+                    && self.warm_t_ms >= warmup_s * 1000.0
+                    && self.warm_quiet_ms >= QUIET_MS
+                    && self.script_ready();
+                if ready && run_up_s > 0.0 {
+                    self.run_up_t_s = Some(0.0);
+                }
+                ready && run_up_s <= 0.0
+            }
+        };
+        if at_start {
             self.phase = Some(Phase::Measuring);
             self.measure_start_qpc = Some(f.qpc);
         }
@@ -1364,6 +1407,100 @@ pub(crate) mod tests {
         assert!(r.frames.is_empty());
     }
 
+    /// The city flight with and without its run-up, through the same pass
+    /// type the worker builds.
+    fn city_plans() -> (Plan, Plan) {
+        use virage_model::scenario::{EnvSchedule, EnvState, FlightPass};
+        let text = SHIPPED_ROUTES[0].1;
+        let old = text.replace("run_up_s 2.0\n", "");
+        assert_ne!(old, text);
+        let build = |t: &str| {
+            let route = FlightRoute::parse(t).unwrap();
+            let pass = FlightPass::from_route(route, EnvSchedule::constant(EnvState::default())).unwrap();
+            Plan::from_pass(RunKind::Measured(1), Arc::new(pass), false, 2000.0, 20_000)
+        };
+        (build(text), build(&old))
+    }
+
+    #[test]
+    fn the_run_up_lies_before_the_measurement_and_changes_no_measured_frame() {
+        let fly = |p: Plan| {
+            let mut sim = Sim::new();
+            sim.engine.start(p).unwrap();
+            let r = sim.run_to_end(1000.0 / 60.0, 10_000);
+            assert!(r.valid(), "{:?} {:?}", r.invalid_reason, r.notes);
+            (r, sim.cameras)
+        };
+        let (with, without) = city_plans();
+        let start = with.pose(0.0);
+        let wait = with.run_up_pose(0.0);
+        assert!((wait.pos.dist(start.pos) - 27.78).abs() < 0.01);
+        // Without a pass (the plans of the other tests) the poses are the same.
+        let bare = plan(SHIPPED_ROUTES[0].1);
+        for t in [0.0, 0.7, 2.0, 9.0] {
+            assert_eq!(bare.run_up_pose(t), with.run_up_pose(t));
+        }
+        assert_eq!(without.run_up_pose(0.0), without.pose(0.0));
+
+        let (a, cameras) = fly(with);
+        let (b, _) = fly(without);
+        assert_eq!(a.frames, b.frames, "the measured minute is the one without a run-up");
+        assert!((a.warmup.duration_ms - b.warmup.duration_ms - 2000.0).abs() < 40.0);
+
+        // The camera waits behind the start, then every step is at least as
+        // long as the one before, up to full speed; no cut on the way.
+        let first = cameras.iter().position(|c| c.pose.is_some_and(|p| p.pos != wait.pos)).unwrap();
+        let at_start = cameras.iter().position(|c| c.pose.is_some_and(|p| p.pos == start.pos)).unwrap();
+        assert!((118..=121).contains(&(at_start - first)), "{first}..{at_start}");
+        assert!(cameras[3..at_start + 100].iter().all(|c| !c.cut));
+        let full = 100.0 / 3.6 / 60.0;
+        let steps: Vec<f32> = cameras[first - 1..at_start]
+            .windows(2)
+            .map(|w| w[1].pose.unwrap().pos.dist(w[0].pose.unwrap().pos))
+            .collect();
+        assert!(steps.windows(2).all(|w| w[1] >= w[0] - 2e-3), "{steps:?}");
+        assert!(steps[0] < 0.01 && (steps[steps.len() - 1] - full).abs() < 0.01, "{steps:?}");
+        assert!(cameras[first..=at_start].iter().all(|c| c.pose.unwrap().forward == start.forward));
+    }
+
+    #[test]
+    fn a_pause_in_the_run_up_starts_over_and_a_streaming_wait_holds_it() {
+        let (p, _) = city_plans();
+        let (wait, start) = (p.run_up_pose(0.0).pos, p.pose(0.0).pos);
+        let mut sim = Sim::new();
+        sim.engine.start(p).unwrap();
+        let into_run_up = |sim: &mut Sim| {
+            while sim.engine.status().warmup_t_s < 11.0 {
+                sim.frame(20.0, 0, false, 1);
+                assert_eq!(sim.engine.phase(), Phase::Warmup);
+            }
+            let pos = sim.cameras.last().unwrap().pose.unwrap().pos;
+            assert!(pos.dist(wait) > 1.0 && pos.dist(start) > 1.0, "{pos:?}");
+            pos
+        };
+        assert_eq!(sim.engine.status().warmup_s, 12.0);
+        let pos = into_run_up(&mut sim);
+        // A streaming wait: the camera stands, the run-up goes on after it.
+        for _ in 0..20 {
+            sim.frame(20.0, STREAMING_BIT, false, 1);
+            assert_eq!(sim.cameras.last().unwrap().pose.unwrap().pos, pos);
+        }
+        sim.frame(20.0, 0, false, 1);
+        assert!(sim.cameras.last().unwrap().pose.unwrap().pos.dist(start) < pos.dist(start));
+        // A pause, then a stall: back to the waiting point with a cut.
+        for (dt, paused) in [(20.0, true), (MAX_FRAME_MS + 2000.0, false)] {
+            into_run_up(&mut sim);
+            sim.frame(dt, 0, paused, 1);
+            let c = *sim.cameras.last().unwrap();
+            assert!(c.cut && c.pose.unwrap().pos == wait, "{c:?}");
+            assert_eq!(sim.engine.status().warmup_t_s, 0.0);
+        }
+        let r = sim.run_to_end(20.0, 10_000);
+        assert!(r.valid(), "{:?} {:?}", r.invalid_reason, r.notes);
+        assert!((r.route_time_s - 60.0).abs() < 0.03, "{}", r.route_time_s);
+        assert!(r.frames[0].pos.dist(start) < 0.6, "{:?}", r.frames[0]);
+    }
+
     #[test]
     fn a_stalled_frame_in_the_warm_up_starts_it_over() {
         let mut sim = Sim::new();
@@ -1771,30 +1908,6 @@ seconds,x,y,z,pitch_deg,yaw_deg
             max_off <= 3.0 && backward == 0,
             "stutter + snapshots must pass route_path: max_off={max_off:.3}m backward={backward}"
         );
-    }
-
-    /// The camera of a whole simulated `city_60s` run: it stands in the
-    /// warm-up, then speeds up over 2 s, and no frame jumps.
-    #[test]
-    fn city_60s_leaves_the_start_gently() {
-        let mut sim = Sim::new();
-        sim.frame(16.0, 0, false, 1);
-        sim.engine.start(plan(SHIPPED_ROUTES[0].1)).unwrap();
-        let r = sim.run_to_end(1000.0 / 60.0, 10_000);
-        assert!(r.valid(), "{:?} {:?}", r.invalid_reason, r.notes);
-        let start = plan(SHIPPED_ROUTES[0].1).pose(0.0).pos;
-        let full = 100.0 / 3.6 / 60.0; // metres a frame at 60 fps
-        let mut prev = start;
-        let steps: Vec<f32> = r.frames.iter().map(|f| {
-            let d = f.pos.dist(prev);
-            prev = f.pos;
-            d
-        }).collect();
-        assert!(steps[0] < 0.001, "first frame moved {} m", steps[0]);
-        assert!((steps[59] - full / 2.0).abs() < 0.01, "after 1 s: {}", steps[59]);
-        assert!(steps[121..].iter().all(|d| (d - full).abs() < 0.01), "full speed from 2 s on");
-        let jump = steps.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
-        assert!(jump < 0.01, "largest change between two frames: {jump} m");
     }
 
     #[test]

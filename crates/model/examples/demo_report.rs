@@ -42,6 +42,7 @@ struct Profile {
 /// with every frame except streaming waits, as in the `.asi`.
 fn frames(seed: u64, p: &Profile, route: &FlightRoute, spline: &ArcSpline) -> (Vec<FrameSample>, f64) {
     let mut rng = Lcg(seed);
+    let speed = route.speed_mps(spline.total_len());
     let (mut t, mut route_t, mut out) = (0.0f64, 0.0f64, Vec::new());
     let (mut next_stutter, mut next_stream, mut compiled) = (p.stutter_every_s, p.stream_every_s, false);
     while route_t < route.duration_s {
@@ -69,7 +70,7 @@ fn frames(seed: u64, p: &Profile, route: &FlightRoute, spline: &ArcSpline) -> (V
         if pause == 0 {
             route_t += dt / 1000.0;
         }
-        let s = route.distance_m(route_t, spline.total_len()).min(spline.total_len());
+        let s = (speed * route_t.min(route.duration_s)).min(spline.total_len());
         out.push(FrameSample {
             elapsed_ms: t,
             dt_ms: dt,
