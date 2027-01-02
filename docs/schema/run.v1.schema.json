@@ -408,7 +408,7 @@
               }
             }
           },
-          "description": "every verified code site with its state (ok, bytes differ, hooked by another tool, unreadable); names starting with settings: belong to the settings reader, names starting with startup: to the harness start-up skip"
+          "description": "every verified code site with its state (ok, changed by the port as known, bytes differ, hooked by another tool, unreadable); names starting with settings: belong to the settings reader, names starting with startup: to the harness start-up skip"
         }
       }
     },

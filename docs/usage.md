@@ -217,6 +217,7 @@ uv run --locked python record.py --track virage-reference `
 
 - `--no-execute`: for a port that takes `run <game>` alone.
 - `--inject-early`: for a port that neither reads a DLL list nor has a mods folder. The runner loads `virage.dll` into the process that has the title mapped, and `virage.dll` applies the startup patches at the title's entry point.
+- `--mods-dir` instead of `--inject-early`: for a port with its own mods folder, such as WingVIn. WingVIn only keeps memory for hooks for the DLLs it loads itself, so with `--inject-early` the run stops with "no free memory within 2 GB of the function".
 - `--hook-timeout` and `--startup-timeout`: for a port that builds pipelines before or while the title loads.
 
 The port's own settings come from the environment the runner is started in; it passes them on. Prepare the port's shaders before a run, or fly a warm-up run first: pipelines built during a pass cost frame time.

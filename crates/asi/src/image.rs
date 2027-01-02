@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use crate::hook::{self, Collision};
 use crate::mem::{self, Region};
-use crate::title::{self, CodeSite};
+use crate::title::{self, CodeSite, PortPatch};
 
 /// Bytes read for a PE header probe.
 const HEADER_BYTES: usize = 0x400;
@@ -278,6 +278,9 @@ fn scan_anchors(m: &impl Memory, regions: &[Region]) -> Option<usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteState {
     Ok,
+    /// A settings site with exactly a change a port is known to make
+    /// ([`PortPatch`]).
+    ChangedByPort,
     /// Another tool patched the entry.
     Hooked(Collision),
     /// Different bytes: not build 1.0.2.1 or modified code.
@@ -286,9 +289,15 @@ pub enum SiteState {
 }
 
 impl SiteState {
+    /// What the site proves holds: the title's code, or a known change of it.
+    fn known(&self) -> bool {
+        matches!(self, Self::Ok | Self::ChangedByPort)
+    }
+
     pub fn describe(&self) -> String {
         match self {
             Self::Ok => "ok".to_owned(),
+            Self::ChangedByPort => "changed by the port as known".to_owned(),
             Self::Hooked(c) => format!("hooked by another tool ({c})"),
             Self::Mismatch => "bytes differ".to_owned(),
             Self::Unreadable => "unreadable".to_owned(),
@@ -351,13 +360,14 @@ impl BuildCheck {
         out
     }
 
-    /// The settings reader may run: the build is verified and every
-    /// settings site, vtable slot and global matches.
+    /// The settings reader may run: the build is verified, every settings
+    /// site is the title's code or a known change of the port, and every
+    /// vtable slot and global matches.
     pub fn settings_ready(&self) -> bool {
         self.verified()
             && self.settings_vtables_ok
             && self.settings_globals_ok
-            && self.settings_sites.iter().all(|s| s.state == SiteState::Ok)
+            && self.settings_sites.iter().all(|s| s.state.known())
     }
 
     /// Why the settings reader stays off (empty when it may run).
@@ -366,7 +376,7 @@ impl BuildCheck {
         if !self.verified() {
             out.push("the build check failed".to_owned());
         }
-        for s in self.settings_sites.iter().filter(|s| s.state != SiteState::Ok) {
+        for s in self.settings_sites.iter().filter(|s| !s.state.known()) {
             out.push(format!("{} (rva {:#x}): {}", s.name, s.rva, s.state.describe()));
         }
         if !self.settings_vtables_ok {
@@ -441,11 +451,21 @@ pub fn all_sites() -> impl Iterator<Item = CodeSite> {
 }
 
 pub(crate) fn check_sites(m: &impl Memory, base: usize, sites: impl Iterator<Item = CodeSite>) -> Vec<SiteCheck> {
+    check_sites_in_port(m, base, sites, &[])
+}
+
+fn check_sites_in_port(
+    m: &impl Memory,
+    base: usize,
+    sites: impl Iterator<Item = CodeSite>,
+    patches: &[PortPatch],
+) -> Vec<SiteCheck> {
     sites
         .map(|s| {
             let state = match read_vec(m, base + s.rva, s.bytes.len()) {
                 None => SiteState::Unreadable,
                 Some(b) if b == s.bytes => SiteState::Ok,
+                Some(b) if patches.iter().any(|p| p.explains(&s, &b)) => SiteState::ChangedByPort,
                 Some(b) => match hook::classify(base + s.rva, &b) {
                     Collision::Unknown => SiteState::Mismatch,
                     c => SiteState::Hooked(c),
@@ -461,6 +481,13 @@ pub(crate) fn check_sites(m: &impl Memory, base: usize, sites: impl Iterator<Ite
 }
 
 pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
+    verify_build_in_port(m, image, &[])
+}
+
+/// [`verify_build`] in a port that may change settings code itself: `patches`
+/// are the changes it is known to make. They count for the settings reader's sites
+/// only; every other site must hold the title's own bytes.
+pub fn verify_build_in_port(m: &impl Memory, image: Image, patches: &[PortPatch]) -> BuildCheck {
     let base = image.base;
     let data_ok = title::DATA_GLOBALS
         .iter()
@@ -483,7 +510,7 @@ pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
         anchors: anchors_match(m, base),
         sites: check_sites(m, base, all_sites()),
         data_ok,
-        settings_sites: check_sites(m, base, title::settings::SITES.into_iter()),
+        settings_sites: check_sites_in_port(m, base, title::settings::SITES.into_iter(), patches),
         settings_vtables_ok,
         settings_globals_ok,
         startup_sites: check_sites(m, base, title::startup::SITES.into_iter()),
@@ -854,6 +881,67 @@ pub(crate) mod tests {
         m.region(base + title::DATA.0, base, title::settings::RENDER_W - title::DATA.0, false, true);
         let check = verify_build(&m, img);
         assert!(!check.settings_globals_ok && !check.settings_ready());
+    }
+
+    #[test]
+    fn only_the_exact_change_a_port_names_keeps_the_settings_reader_on() {
+        let base = 0x7FF6_2000_0000usize;
+        let img = Image { base, source: BaseSource::AllocationScan, pe: None };
+        let site = title::settings::BASE_PROFILE;
+        // `mov eax, imm32; mov edx, imm32` with other values.
+        let patch = PortPatch {
+            site,
+            offset: 20,
+            code: &[0xB8, 0, 0, 0, 0, 0xBA, 0, 0, 0, 0],
+            operands: &[1, 6],
+        };
+        let written = [0xB8, 1, 2, 3, 4, 0xBA, 1, 2, 3, 4];
+        let title_with = |changes: &[(usize, &[u8])]| {
+            let mut m = FakeMemory::title_at(base, false);
+            for (rva, bytes) in changes {
+                m.map(base + rva, bytes);
+            }
+            m
+        };
+        let changed = (site.rva + 20, &written[..]);
+
+        let check = verify_build_in_port(&title_with(&[changed]), img, &[patch]);
+        assert!(check.settings_ready(), "{:?}", check.settings_problems());
+        assert!(check.settings_problems().is_empty());
+        let state = (site.name.to_owned(), "changed by the port as known".to_owned());
+        assert!(check.site_list().contains(&state), "the run document says so: {:?}", check.site_list());
+        // The title's own code stays accepted, and is told apart.
+        let check = verify_build_in_port(&title_with(&[]), img, &[patch]);
+        assert!(check.settings_ready() && !check.site_list().contains(&state));
+
+        // A change that is not in the list is a mismatch.
+        assert!(!verify_build(&title_with(&[changed]), img).settings_ready());
+        // One other byte in the changed code, just before it or just after it.
+        for at in [25, 19, 30] {
+            let m = title_with(&[changed, (site.rva + at, &[0x90])]);
+            let check = verify_build_in_port(&m, img, &[patch]);
+            assert!(!check.settings_ready(), "byte {at}");
+            assert_eq!(check.settings_problems(), [format!("{} (rva {:#x}): bytes differ", site.name, site.rva)]);
+        }
+        // The change of one site says nothing about another.
+        let other = PortPatch { site: title::settings::SET, ..patch };
+        assert!(!verify_build_in_port(&title_with(&[changed]), img, &[other]).settings_ready());
+        // Code that would reach past the site explains nothing.
+        let long = PortPatch { offset: site.bytes.len() - 4, ..patch };
+        assert!(!verify_build_in_port(&title_with(&[changed]), img, &[long]).settings_ready());
+
+        // What WingVIn writes for a Series S: accepted from the built-in list.
+        let wingvin = &title::settings::PORT_PATCHES[2];
+        let m = title_with(&[(wingvin.site.rva + wingvin.offset, wingvin.code)]);
+        assert!(!verify_build(&m, img).settings_ready());
+        let check = verify_build_in_port(&m, img, &title::settings::PORT_PATCHES);
+        assert!(check.verified() && check.settings_ready(), "{:?}", check.settings_problems());
+
+        // Never for a function the benchmark hooks or calls.
+        let hooked = title::COMMIT_RENDERED_FRAME;
+        let patch = PortPatch { site: hooked, offset: 0, code: &[0x90], operands: &[] };
+        let check = verify_build_in_port(&title_with(&[(hooked.rva, &[0x90])]), img, &[patch]);
+        assert!(!check.verified() && !check.settings_ready());
     }
 
     #[test]

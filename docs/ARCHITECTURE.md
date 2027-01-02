@@ -803,7 +803,10 @@ aligned.
 ### Settings manager (read only, `title::settings`)
 
 The settings reader depends on twelve code sites. Each one is checked byte
-for byte at start-up. A mismatch switches off the settings reader, never
+for byte at start-up. A port that
+changes one of them itself keeps the reader on only if that exact change is
+listed in `title::settings::PORT_PATCHES` (WingVIn's output size); the run
+records the site as `changed by the port as known`. Any other mismatch switches off the settings reader, never
 the benchmark.
 
 | Site | Address | Bytes | What it proves |

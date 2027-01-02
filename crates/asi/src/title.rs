@@ -17,6 +17,38 @@ pub struct CodeSite {
     pub bytes: &'static [u8],
 }
 
+/// A change a port is known to make to one of the [`settings`] sites. The site counts as known only when it holds exactly this
+/// code, with the title's own bytes everywhere else.
+#[derive(Clone, Copy, Debug)]
+pub struct PortPatch {
+    pub site: CodeSite,
+    /// Where in the site the changed code starts, and what the port writes.
+    pub offset: usize,
+    pub code: &'static [u8],
+    /// Offsets in `code` of 4-byte operands whose value the port chooses at
+    /// run time, such as a width. Their value is not checked.
+    pub operands: &'static [usize],
+}
+
+impl PortPatch {
+    /// `found`, read at `site`, is the title's code with this change in it.
+    pub fn explains(&self, site: &CodeSite, found: &[u8]) -> bool {
+        let changed = self.offset..self.offset + self.code.len();
+        let chosen = |i: usize| self.operands.iter().any(|&o| (o..o + 4).contains(&i));
+        self.site.rva == site.rva
+            && changed.end <= site.bytes.len()
+            && found.len() == site.bytes.len()
+            && found.iter().zip(site.bytes).enumerate().all(|(i, (found, title))| {
+                if changed.contains(&i) {
+                    let i = i - self.offset;
+                    chosen(i) || *found == self.code[i]
+                } else {
+                    found == title
+                }
+            })
+    }
+}
+
 pub const PREFERRED_BASE: usize = 0x1_4000_0000;
 
 // ---- PE identity (headers at 0x140000000, e_lfanew = 0x78) ----
@@ -345,7 +377,7 @@ pub const DATA_GLOBALS: [(usize, usize); 35] = [
 /// compare them with the constants here and with
 /// `virage_model::settings` (block size, base profile, field offsets).
 pub mod settings {
-    use super::CodeSite;
+    use super::{CodeSite, PortPatch};
 
     /// `.data` pointer to the settings holder ([`HOLDER_THUNK`]).
     pub const HOLDER: usize = 0x0AAD_3CE0;
@@ -573,6 +605,58 @@ pub mod settings {
         RENDER_SIZE,
         APPLY_CURRENT,
         APPLY_SYSTEM,
+    ];
+
+    /// Where [`APPLY_SYSTEM`] applies the output size.
+    const OUTPUT_BLOCK: usize = 0x8B;
+
+    /// The changes PengVIn and its Windows version WingVIn make to settings
+    /// code, to apply an output size of their own (`output_code` and
+    /// `output_overlay_code` in their `resolution.rs`). None of them changes
+    /// what the reader relies on: the output setting is still at part
+    /// `+0x204/+0x208` and still goes to the title's own output writer.
+    pub const PORT_PATCHES: [PortPatch; 3] = [
+        // The port's size, written to the setting and applied:
+        // `mov eax, <width>; mov [rsi+0x204], eax; mov edi, <height>;
+        // mov [rsi+0x208], edi`, then the title's own calls.
+        PortPatch {
+            site: APPLY_SYSTEM,
+            offset: OUTPUT_BLOCK,
+            code: &[
+                0xB8, 0, 0, 0, 0, 0x89, 0x86, 0x04, 0x02, 0x00, 0x00, 0xBF, 0, 0, 0, 0, 0x89, 0xBE, 0x08, 0x02, 0x00,
+                0x00, 0x8B, 0x2D, 0x89, 0x03, 0x70, 0x08, 0x89, 0xC1, 0x89, 0xFA, 0xE8, 0xE0, 0x4B, 0x23, 0x00, 0x39,
+                0xFD, 0x74, 0x14, 0xB1, 0x01, 0xE8, 0x45, 0x8E, 0xB4, 0xFE, 0xEB, 0x0B, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+                0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+            ],
+            operands: &[1, 12],
+        },
+        // The same with a size of its own for the interface (part `+0x1E8`),
+        // read from `[rip+<where the port keeps it>]`.
+        PortPatch {
+            site: APPLY_SYSTEM,
+            offset: OUTPUT_BLOCK,
+            code: &[
+                0x48, 0x8D, 0xBE, 0xE8, 0x01, 0x00, 0x00, 0xC6, 0x07, 0x01, 0x48, 0x8B, 0x05, 0, 0, 0, 0, 0x48, 0x89,
+                0x47, 0x04, 0xB9, 0, 0, 0, 0, 0x89, 0x4F, 0x1C, 0xBA, 0, 0, 0, 0, 0x89, 0x57, 0x20, 0x89, 0xD7, 0x8B,
+                0x2D, 0x78, 0x03, 0x70, 0x08, 0xE8, 0xD3, 0x4B, 0x23, 0x00, 0x39, 0xFD, 0x74, 0x07, 0xB1, 0x01, 0xE8,
+                0x38, 0x8E, 0xB4, 0xFE,
+            ],
+            operands: &[13, 22, 30],
+        },
+        // Only the interface's size: the output stays the title's setting,
+        // `mov ecx, [rdi+0x1C]; mov edx, [rdi+0x20]`. Series S, and a port
+        // that keeps room for frame generation.
+        PortPatch {
+            site: APPLY_SYSTEM,
+            offset: OUTPUT_BLOCK,
+            code: &[
+                0x48, 0x8D, 0xBE, 0xE8, 0x01, 0x00, 0x00, 0xC6, 0x07, 0x01, 0x48, 0x8B, 0x05, 0, 0, 0, 0, 0x48, 0x89,
+                0x47, 0x04, 0x8B, 0x4F, 0x1C, 0x8B, 0x57, 0x20, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x89, 0xD7, 0x8B, 0x2D, 0x78, 0x03, 0x70, 0x08, 0xE8, 0xD3, 0x4B, 0x23, 0x00, 0x39, 0xFD, 0x74,
+                0x07, 0xB1, 0x01, 0xE8, 0x38, 0x8E, 0xB4, 0xFE,
+            ],
+            operands: &[13],
+        },
     ];
 
     /// `(vtable slot, function)` RVAs: in a mapped image the slot holds
@@ -865,6 +949,40 @@ mod tests {
 
     fn has(s: &CodeSite, at: usize, op: &[u8]) -> bool {
         s.bytes[at..].starts_with(op)
+    }
+
+    /// A port's own code still reads and applies the output size the way the
+    /// title does, with any value in the operands the port fills in.
+    #[test]
+    fn a_ports_known_changes_still_call_the_titles_own_functions() {
+        use super::settings::{APPLY_SYSTEM, OUTPUT_H, OUTPUT_WRITER, PORT_PATCHES, SITES};
+        // The address the 4-byte operand at `at` of the changed code points to.
+        let target = |p: &PortPatch, at: usize| {
+            let rel = i32::from_le_bytes(p.code[at..at + 4].try_into().unwrap());
+            (p.site.rva + p.offset + at + 4).checked_add_signed(rel as isize).unwrap()
+        };
+        let offset = PORT_PATCHES[0].offset;
+        let stock = PortPatch { site: APPLY_SYSTEM, offset, code: &APPLY_SYSTEM.bytes[offset..offset + 61], operands: &[] };
+        let listener = target(&stock, 57);
+        // Operands of the height read, the output writer and the height listener.
+        for (p, [height, writer, call]) in PORT_PATCHES.iter().zip([[24, 33, 44], [41, 46, 57], [41, 46, 57]]) {
+            assert!(SITES.iter().any(|s| s.rva == p.site.rva));
+            assert_eq!(p.code.len(), stock.code.len(), "the whole block is replaced");
+            assert_eq!(p.code[height - 2..height], [0x8B, 0x2D]);
+            assert_eq!((target(p, height), target(p, writer), target(p, call)), (OUTPUT_H, OUTPUT_WRITER.rva, listener));
+            assert_eq!((p.code[writer - 1], p.code[call - 1]), (0xE8, 0xE8));
+            // `je` over the listener, to the end of the block.
+            assert_eq!(p.code[call - 5], 0x74);
+            assert_eq!(call - 3 + usize::from(p.code[call - 4]), p.code.len());
+
+            let mut found = p.site.bytes.to_vec();
+            found[p.offset..p.offset + p.code.len()].copy_from_slice(p.code);
+            for &o in p.operands {
+                assert_eq!(p.code[o..o + 4], [0; 4], "operand +{o:#x} is blank");
+                found[p.offset + o..p.offset + o + 4].copy_from_slice(&0xBEEF_BABE_u32.to_le_bytes());
+            }
+            assert_eq!(PORT_PATCHES.iter().filter(|q| q.explains(&p.site, &found)).count(), 1, "one change, one entry");
+        }
     }
 
     #[test]
