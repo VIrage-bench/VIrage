@@ -265,8 +265,9 @@ as `prewarm.*` with `"is_warmup_run": true` and never enter the series
 statistics. Then `measured_runs` runs follow, with `between_runs_pause_s`
 between two runs. Every run records whether it was the first flight of its
 game process (`first_flight_in_process`); the series summary lists such
-measured runs as `cold_start_runs`, with a warning, because the title's
-caches started cold.
+measured runs under the historical key `cold_start_runs`. This indicates
+that VIrage did not fly a prewarm run first. The port may already have
+prepared caches. The spike-based cold-cache warning is independent.
 
 The headless build takes `auto_start` from the environment only. Without
 `VIRAGE_AUTO=1`, or without `exit_after_run`, it is on standby: the worker logs

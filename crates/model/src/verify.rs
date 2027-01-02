@@ -834,6 +834,10 @@ fn definitions_match(stored: &Value, want: &Value, doc: &Value) -> bool {
     // `None`: no background load at all, so any version may have written it.
     let columns = doc.pointer("/background/columns").and_then(Value::as_array).map(Vec::len);
     let same = |k: &String, text: &Value| {
+        // A process's first flight used to be described as a cold start.
+        if k == "first_flight_in_process" && *text == "True when no run was flown in this game process before this one: the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it)." {
+            return true;
+        }
         // Preserve exact earlier PortWatch descriptions. check_settings
         // still recomputes every seal using both RT shadow requirements.
         if k == "settings" && w.get(k) != Some(text) {
@@ -1193,6 +1197,16 @@ fn check_settings(v: &mut Verification, doc: &Value) {
     }
 }
 
+// Only the wording changed. Keep the original warning count, order and run indices.
+fn series_warnings_match(expected: &Value, stored: &Value) -> bool {
+    const LEGACY: &str = "first flight of its game process; the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it)";
+    let (Some(a), Some(b)) = (expected.as_array(), stored.as_array()) else { return false };
+    a.len() == b.len() && a.iter().zip(b).all(|(want, got)| {
+        want == got || want.as_str().and_then(|s| s.strip_suffix(series::FIRST_FLIGHT_WARNING))
+            .is_some_and(|prefix| *got == format!("{prefix}{LEGACY}"))
+    })
+}
+
 /// Recomputes `series_summary.json` from its run documents and checks every
 /// member against it (aggregates, warnings, comparability, the run list
 /// and every other member; `runs_planned` is what the run documents say in
@@ -1256,7 +1270,7 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
     );
     v.add(
         "warnings_recomputed",
-        again["warnings"] == sum["warnings"],
+        series_warnings_match(&again["warnings"], &sum["warnings"]),
         "mixed-run, frame-generation, background, game-settings and cold-cache warnings",
     );
     v.add(
@@ -2311,6 +2325,16 @@ pub(crate) mod tests {
         old["settings"] = json!(previous);
         assert!(definitions_match(&old, &want, &doc));
         assert!(definitions_match(&want, &want, &doc));
+    }
+
+    #[test]
+    fn first_flight_definition_accepts_only_the_exact_legacy_wording() {
+        let want = report::definitions_json();
+        let mut stored = want.clone();
+        stored["first_flight_in_process"] = json!("True when no run was flown in this game process before this one: the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it).");
+        assert!(definitions_match(&stored, &want, &json!({})));
+        stored["first_flight_in_process"] = json!("caches started cold");
+        assert!(!definitions_match(&stored, &want, &json!({})));
     }
 
     #[test]
