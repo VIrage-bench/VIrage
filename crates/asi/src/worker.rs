@@ -2214,12 +2214,15 @@ impl Samplers {
         let flag = Arc::clone(&stop);
         let thread = std::thread::Builder::new().name("benchflight-sampler".into()).spawn(move || {
             below_normal_priority();
-            // The optional NVML handle never leaves this worker thread.
+            // The optional driver handle never leaves this worker thread.
             let gpu=if std::env::var("VIRAGE_GPU_SENSORS").as_deref()==Ok("0"){None}else{
                 virage_sys::gpu::Sensors::open(&telemetry.telemetry.adapter)
             };
             let mut next_gpu=0.0;
-            if let Some(ref sensors)=gpu {telemetry.telemetry.gpu.limits_w=sensors.limits_w;}
+            if let Some(ref sensors) = gpu {
+                telemetry.telemetry.gpu.source = sensors.source();
+                telemetry.telemetry.gpu.limits_w = sensors.limits_w;
+            }
             let mut measuring = false;
             while !flag.load(Ordering::Relaxed) {
                 let st = rt.status();

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Optional NVML driver queries, owned and polled by the sampling thread.
+//! Optional driver queries, owned and polled by the sampling thread.
+mod amd;
+use virage_model::gpu::Source;
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
@@ -23,6 +25,41 @@ impl Drop for Module {
 }
 
 pub struct Sensors {
+    backend: Backend,
+    pub limits_w: [Option<f64>; 2],
+}
+
+enum Backend {
+    Nvidia(Nvml),
+    Radeon(amd::Adl),
+}
+
+impl Sensors {
+    pub fn open(adapter: &str) -> Option<Self> {
+        if adapter.to_ascii_lowercase().contains("radeon") {
+            let device = amd::Adl::open(adapter)?;
+            return Some(Self { backend: Backend::Radeon(device), limits_w: [None; 2] });
+        }
+        let device = Nvml::open(adapter)?;
+        Some(Self { limits_w: device.limits_w, backend: Backend::Nvidia(device) })
+    }
+
+    pub fn source(&self) -> Source {
+        match self.backend {
+            Backend::Nvidia(_) => Source::Nvml,
+            Backend::Radeon(_) => Source::AmdAdl,
+        }
+    }
+
+    pub fn values(&self) -> [Option<f64>; 4] {
+        match &self.backend {
+            Backend::Nvidia(device) => device.values(),
+            Backend::Radeon(device) => device.values(),
+        }
+    }
+}
+
+struct Nvml {
     _module: Module,
     shutdown: Status,
     device: Device,
@@ -31,7 +68,7 @@ pub struct Sensors {
     power: Option<Query>,
     pub limits_w: [Option<f64>; 2],
 }
-impl Drop for Sensors {
+impl Drop for Nvml {
     fn drop(&mut self) {
         // SAFETY: one successful initialization, before dropping the module.
         unsafe {
@@ -52,8 +89,8 @@ fn matches(device: &str, adapter: &str) -> bool {
     !adapter.trim().is_empty() && adapter.trim().eq_ignore_ascii_case(device.trim())
 }
 
-impl Sensors {
-    pub fn open(adapter: &str) -> Option<Self> {
+impl Nvml {
+    fn open(adapter: &str) -> Option<Self> {
         if !adapter.to_ascii_lowercase().contains("nvidia") {
             return None;
         }

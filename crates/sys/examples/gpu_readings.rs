@@ -7,6 +7,7 @@ fn main() {
         return;
     };
     let mut readings = virage_model::gpu::Readings {
+        source: device.source(),
         limits_w: device.limits_w,
         ..Default::default()
     };
