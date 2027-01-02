@@ -29,7 +29,9 @@ pub(super) struct Workspace {
     pub reversed: bool,
     pub matching: bool,
     pub toast: Option<std::time::Instant>,
-    plans: Vec<(PortProfile, RunSettings, String, Result<(), String>)>,
+    /// Other mods of a build, looked for again every few seconds.
+    mods_seen: std::collections::HashMap<(String, String), (std::time::Instant, crate::other_mods::Found)>,
+    pub(super) plans: Vec<(PortProfile, RunSettings, String, Result<(), String>)>,
 }
 
 pub(super) fn title(ui: &mut Ui, p: &Palette, label: &str) {
@@ -337,15 +339,44 @@ impl CompanionApp {
                         |ui| self.test_actions(ui, p),
                     );
                 }
-                if self.status_is_error
-                    || self
+                let toast = !self.status_is_error
+                    && self
                         .workspace
                         .toast
-                        .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
-                {
-                    let mut banner = inside;
-                    banner.max.y = banner.top() + 37.;
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+                let mut banner = inside;
+                banner.max.y = banner.top() + 37.;
+                // An error stays until it is dismissed, so it gets its own
+                // line. A short message lies over the page: the page must not
+                // move when it comes and goes.
+                if self.status_is_error {
                     inside.min.y = banner.bottom();
+                }
+                ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
+                    ui.set_clip_rect(inside);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("page", self.tab as u8, self.workspace.detail.as_ref()))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            centered_workspace(ui, 1380., |ui| {
+                                ui.add_space(12.);
+                                match self.tab {
+                                    Tab::Benchmark => self.test_screen(ui, p),
+                                    Tab::Profiles => self.settings_screen(ui, p),
+                                    Tab::About => self.about_screen(ui, p),
+                                    Tab::Results => self.library_screen(ui, p),
+                                    Tab::Reports => self.reports_screen(ui, p),
+                                    Tab::Compare => self.compare_screen(ui, p),
+                                    Tab::Detail => self.detail_screen(ui, p),
+                                }
+                                ui.add_space(24.);
+                            });
+                        });
+                });
+                if self.status_is_error || toast {
+                    if toast {
+                        ui.painter().rect_filled(banner, 0, p.bg_surface);
+                    }
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .max_rect(banner)
@@ -369,27 +400,6 @@ impl CompanionApp {
                         },
                     );
                 }
-                ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
-                    ui.set_clip_rect(inside);
-                    egui::ScrollArea::vertical()
-                        .id_salt(("page", self.tab as u8, self.workspace.detail.as_ref()))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            centered_workspace(ui, 1380., |ui| {
-                                ui.add_space(12.);
-                                match self.tab {
-                                    Tab::Benchmark => self.test_screen(ui, p),
-                                    Tab::Profiles => self.settings_screen(ui, p),
-                                    Tab::About => self.about_screen(ui, p),
-                                    Tab::Results => self.library_screen(ui, p),
-                                    Tab::Reports => self.reports_screen(ui, p),
-                                    Tab::Compare => self.compare_screen(ui, p),
-                                    Tab::Detail => self.detail_screen(ui, p),
-                                }
-                                ui.add_space(24.);
-                            });
-                        });
-                });
             });
         self.report_dialog(ctx, p);
     }
@@ -655,14 +665,84 @@ impl CompanionApp {
         }
     }
 
-    fn show_shader_heap(&mut self, ui: &mut Ui, p: &Palette, selected: &[usize]) {
+    /// The state of the test and what to know about it. It keeps its height
+    /// from the start of a test to its end: the page below must not move when
+    /// a message comes in or the test ends.
+    fn run_status(&mut self, ui: &mut Ui, p: &Palette, snap: &crate::orchestrator::ExecutionSnapshot) {
+        let done = snap.finished_ok == Some(true);
+        let (state, color) = if snap.running {
+            (format!("Running step {} of {}", snap.current_step, snap.total_steps), p.text_primary)
+        } else if snap.cancelled {
+            ("Test cancelled".into(), p.rose)
+        } else if done {
+            ("Test finished".into(), p.emerald)
+        } else {
+            ("Test failed".into(), p.rose)
+        };
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(150., 34.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(150.);
+                ui.add(egui::Label::new(RichText::new(state).color(color)).truncate());
+            });
+            if action(ui, p, "View results", !snap.running, false) {
+                self.go(Tab::Results);
+            }
+            if action(ui, p, "Execution log", true, false) {
+                self.workspace.queue_open = true;
+            }
+        });
+        let mut messages: Vec<String> = Vec::new();
+        if !snap.running && !snap.cancelled && !done {
+            messages.push(
+                snap.failure
+                    .clone()
+                    .or_else(|| snap.log.iter().rev().find(|l| l.contains("FAILED") || l.contains("ERROR:")).cloned())
+                    .unwrap_or_else(|| "Check the execution log.".into()),
+            );
+        }
+        // The run goes on: a mismatch only costs the rating, and Cancel test is
+        // on this page. A failed setup is the failure already named.
+        messages.extend(
+            snap.notices.iter().filter(|n| n.kind != virage_model::notices::Kind::SetupFailed).map(|n| n.text.clone()),
+        );
+        messages.extend(snap.screenshot_warning.clone());
+        let text = messages.join("\n");
+        let font = font_regular(13.);
+        let height = 2. * ui.fonts_mut(|f| f.row_height(&font)) + 2.;
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let failed = !snap.running && !snap.cancelled && !done;
+        let mut job = egui::text::LayoutJob::simple(text.clone(), font, if failed { p.rose } else { p.amber }, rect.width());
+        job.wrap.max_rows = 2;
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(rect.min, galley, p.amber);
+        if !text.is_empty() {
+            response.on_hover_text(text);
+        }
+    }
+
+    /// While a test runs, the folders are not looked through again and again.
+    fn show_other_mods(&mut self, ui: &mut Ui, p: &Palette, selected: &[usize], running: bool) {
+        for profile in selected.iter().filter_map(|i| self.config.profiles.get(*i)) {
+            let key = (profile.port_exe.trim().to_owned(), profile.mods_dir.trim().to_owned());
+            let old = self.workspace.mods_seen.get(&key).is_none_or(|(at, _)| !running && at.elapsed() > Duration::from_secs(5));
+            if old {
+                let found = crate::other_mods::scan(Path::new(&key.0), Path::new(&key.1));
+                self.workspace.mods_seen.insert(key.clone(), (std::time::Instant::now(), found));
+            }
+            for (serious, text) in self.workspace.mods_seen[&key].1.messages() {
+                ui.colored_label(if serious { p.rose } else { p.amber }, format!("{} · {text}", profile.name));
+            }
+        }
+    }
+
+    fn show_shader_heap(&mut self, ui: &mut Ui, p: &Palette, selected: &[usize], running: bool) {
         let mut set_up = None;
         for i in selected {
             let Some(profile) = self.config.profiles.get(*i) else {
                 continue;
             };
             let path = Path::new(profile.port_exe.trim());
-            if !path.is_file() {
+            if !self.workspace.heap_cache.contains_key(path) && !path.is_file() {
                 continue;
             }
             let (program, state) = self
@@ -696,13 +776,14 @@ impl CompanionApp {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(p.amber, line);
-                if known && action(ui, p, "Set up driver…", true, false) {
+                // The driver profile must not change under a running test.
+                if known && action(ui, p, "Set up driver…", !running, false) {
                     set_up = Some(program);
                 }
             });
         }
         if !self.workspace.heap_cache.is_empty()
-            && ui.small_button("Refresh driver settings").clicked()
+            && ui.add_enabled(!running, egui::Button::new("Refresh driver settings").small()).clicked()
         {
             self.workspace.heap_cache.clear();
         }
@@ -804,9 +885,9 @@ impl CompanionApp {
         }
         let running = self.runner.as_ref().is_some_and(SeriesRunner::is_running);
         let active = running || self.queue_running || self.queue_waiting_idle;
-        let (busy, waiting, load) = match self.idle_monitor.latest() {
-            Some(Ok(s)) => (
-                !evaluate_idle(&s, &self.idle_args()).0,
+        let (busy, waiting, load) = match self.host_load() {
+            Some(Ok((s, busy))) => (
+                busy,
                 false,
                 format!(
                     "Background load   CPU {:.0}%   GPU {}",
@@ -937,43 +1018,8 @@ impl CompanionApp {
                 }
             });
         });
-        if let Some(run) = &self.runner {
-            let snap = run.snapshot();
-            let text = if snap.running {
-                format!("Running step {} of {}", snap.current_step, snap.total_steps)
-            } else if snap.cancelled {
-                "Test cancelled".into()
-            } else if snap.finished_ok == Some(true) {
-                "Test finished".into()
-            } else {
-                snap.log
-                    .iter()
-                    .rev()
-                    .find(|l| l.contains("FAILED") || l.contains("error:"))
-                    .cloned()
-                    .unwrap_or_else(|| "Test failed. Check the execution log.".into())
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    if snap.running {
-                        p.text_primary
-                    } else if snap.finished_ok == Some(true) {
-                        p.emerald
-                    } else {
-                        p.rose
-                    },
-                    text,
-                );
-                if !snap.running && action(ui, p, "View results", true, false) {
-                    self.go(Tab::Results);
-                }
-                if action(ui, p, "Execution log", true, false) {
-                    self.workspace.queue_open = true;
-                }
-            });
-            if let Some(msg) = snap.screenshot_warning {
-                screenshot_notice(ui, p, &msg);
-            }
+        if let Some(snap) = self.runner.as_ref().map(SeriesRunner::snapshot) {
+            self.run_status(ui, p, &snap);
         }
         ui.add_space(19.);
         let narrow = ui.available_width() < 685.;
@@ -1087,12 +1133,12 @@ impl CompanionApp {
         {
             self.config.selected_profile = next;
         }
-        if !running && !self.queue_running && !self.queue_waiting_idle
-            && !self.workspace.builds.is_empty()
-        {
+        if !self.workspace.builds.is_empty() {
             ui.add_space(6.);
             let selected = self.workspace.builds.iter().copied().collect::<Vec<_>>();
-            self.show_shader_heap(ui, p, &selected);
+            let running = running || self.queue_running || self.queue_waiting_idle;
+            self.show_other_mods(ui, p, &selected, running);
+            self.show_shader_heap(ui, p, &selected, running);
         }
         ui.add_space(20.);
         let before = self.config.settings.clone();
@@ -1100,7 +1146,7 @@ impl CompanionApp {
         let mut pic = match s.preset {
             Preset::Standard1080 | Preset::PortWatchSeriesS | Preset::PortWatchShortSeriesS => 0,
             Preset::High1440 => 1,
-            Preset::PortWatchSeriesX | Preset::PortWatchShortSeriesX => 2,
+            Preset::High4k | Preset::PortWatchSeriesX | Preset::PortWatchShortSeriesX => 2,
             _ => 3,
         };
         let mut kind = if s.preset.is_portwatch() {
@@ -1116,11 +1162,8 @@ impl CompanionApp {
                 heading(ui, p, "Picture");
                 if let Some(j) = segments(ui, p, &["1080p", "1440p", "4K"], pic, 43.) {
                     pic = j;
-                    kind = if j == 2 || (j == 0 && old_kind == 1) {
-                        1
-                    } else {
-                        0
-                    };
+                    // PortWatch has no 1440p output.
+                    kind = usize::from(old_kind == 1 && j != 1);
                 }
                 small(
                     ui,
@@ -1129,7 +1172,8 @@ impl CompanionApp {
                         0 if kind == 1 => "720p → 1080p · Series S · RT Low",
                         0 => "1080p · Series S",
                         1 => "1440p · Series X",
-                        2 => "1440p → 4K · Series X · RT Low",
+                        2 if kind == 1 => "1440p → 4K · Series X · RT Low",
+                        2 => "4K · Series X",
                         _ => "Use the port’s own resolution",
                     },
                 );
@@ -1154,14 +1198,7 @@ impl CompanionApp {
         if (pic, kind) != (old_pic, old_kind) {
             // Another picture keeps the chosen PortWatch length.
             let short = s.preset.is_portwatch_short();
-            let next = match (kind, pic) {
-                (2, _) => Preset::Custom,
-                (1, 0) => Preset::PortWatchSeriesS,
-                (1, _) => Preset::PortWatchSeriesX,
-                (_, 0) => Preset::Standard1080,
-                _ => Preset::High1440,
-            };
-            s.select_preset(next.with_portwatch_length(short));
+            s.select_preset(preset_for(kind, pic).with_portwatch_length(short));
         }
         ui.add_space(18.);
         heading(ui, p, "Length");
@@ -1287,7 +1324,9 @@ impl CompanionApp {
             .iter()
             .filter(|j| j.status == QueueStatus::Pending)
             .count();
-        let open = self.workspace.queue_open || running || self.queue_running;
+        // Opened by a test, it stays open when the test ends.
+        self.workspace.queue_open |= running || self.queue_running;
+        let open = self.workspace.queue_open;
         if disclosure(
             ui,
             p,
@@ -1362,4 +1401,26 @@ fn a_fresh_build_is_told_apart_from_an_unreadable_driver() {
     assert!(shader_heap_note(HeapState::Set(1024 << 20), true, true).contains("1024 MiB, not"));
     assert!(!shader_heap_note(HeapState::Set(2048 << 20), false, true).contains("need"));
     assert!(shader_heap_note(HeapState::Unavailable, false, true).contains("Not available"));
+}
+
+/// The preset for the two choices: `kind` 0 Standard, 1 PortWatch, 2 Custom;
+/// `pic` 0 1080p, 1 1440p, 2 4K, 3 none.
+fn preset_for(kind: usize, pic: usize) -> Preset {
+    match (kind, pic) {
+        (2, _) => Preset::Custom,
+        (1, 0) => Preset::PortWatchSeriesS,
+        (1, _) => Preset::PortWatchSeriesX,
+        (_, 0) => Preset::Standard1080,
+        (_, 2) => Preset::High4k,
+        _ => Preset::High1440,
+    }
+}
+
+#[test]
+fn a_picture_size_never_switches_to_portwatch_by_itself() {
+    let standard = [0, 1, 2, 3].map(|pic| preset_for(0, pic));
+    assert_eq!(standard, [Preset::Standard1080, Preset::High1440, Preset::High4k, Preset::High1440]);
+    assert_eq!(preset_for(1, 2), Preset::PortWatchSeriesX);
+    assert_eq!(preset_for(1, 0), Preset::PortWatchSeriesS);
+    assert_eq!(preset_for(2, 2), Preset::Custom);
 }

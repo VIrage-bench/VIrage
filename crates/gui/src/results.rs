@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use virage_model::{folder, settings, verify};
+use virage_model::html::port_text;
+use virage_model::{exe_id, folder, settings, verify};
 
 use crate::{ReportArgs, VerifyArgs, build_report, name_of, now_utc, verify_folder};
 
@@ -53,6 +54,8 @@ pub struct ComparisonPreview {
     pub differences: Vec<SettingDiffRow>,
     pub unknown: Vec<String>,
     pub warnings: Vec<String>,
+    /// Worth knowing, but no reason to doubt the comparison.
+    pub notes: Vec<String>,
 }
 
 /// Result of generating `report.html` from checked folders.
@@ -360,6 +363,9 @@ pub fn compare_selected_settings(rows: &[SeriesRow]) -> Option<ComparisonPreview
         ));
     }
 
+    let exe = exe_id::check(&checked.iter().map(|r| exe_side(r)).collect::<Vec<_>>());
+    warnings.extend(exe.warnings);
+
     let cmp = settings::compare(&pairs);
     let mut unknown: Vec<String> = cmp["unknown"]
         .as_array()
@@ -409,7 +415,17 @@ pub fn compare_selected_settings(rows: &[SeriesRow]) -> Option<ComparisonPreview
         differences,
         unknown,
         warnings,
+        notes: exe.notes,
     })
+}
+
+/// The port `.exe` files behind the averages of a row.
+pub fn exe_side(row: &SeriesRow) -> exe_id::Side {
+    let port = row
+        .valid_docs
+        .iter()
+        .find_map(|(_, d)| port_text(d, &row.name).as_str().map(str::to_owned));
+    exe_id::Side::new(&row.name, port, row.valid_docs.iter().map(|(_, d)| d))
 }
 
 /// Generates one offline `report.html` comparing `folders` via the exact CLI
@@ -484,6 +500,28 @@ mod tests {
         for fps in [48,60] {
             assert!(cmp.warnings.iter().any(|w|w.contains(&format!("Possible {fps} fps limit")) && !w.contains("story_intro")));
         }
+
+        // Both sides ran the fixture's one port .exe: nothing to say about it.
+        assert!(cmp.notes.is_empty(), "{:?}", cmp.notes);
+        let set_exe = |row: &mut SeriesRow, run: usize, digit: &str| {
+            row.valid_docs[run].1["run"]["label"] = "Legend".into();
+            row.valid_docs[run].1["integrity"]["port_binary_sha256"] = digit.repeat(64).into();
+        };
+        // One port name with two .exe files is a note, not a doubt.
+        let mut exe_rows = rows.clone();
+        for run in 0..2 {
+            set_exe(&mut exe_rows[0], run, "3");
+            set_exe(&mut exe_rows[1], run, "4");
+        }
+        let cmp_exe = compare_selected_settings(&exe_rows).unwrap();
+        assert_eq!(cmp_exe.warnings, cmp.warnings);
+        assert_eq!(cmp_exe.notes.len(), 1, "{:?}", cmp_exe.notes);
+        assert!(cmp_exe.notes[0].contains("33333333") && cmp_exe.notes[0].contains("44444444"));
+        // Two .exe files inside one series make its average doubtful.
+        set_exe(&mut exe_rows[1], 1, "5");
+        let cmp_mixed = compare_selected_settings(&exe_rows).unwrap();
+        assert_eq!(cmp_mixed.warnings.len(), cmp.warnings.len() + 1);
+        assert!(cmp_mixed.warnings.iter().any(|w| w.starts_with(&exe_rows[1].name) && w.contains("44444444, 55555555")));
 
         // A side with zero valid measured docs must force SETTINGS UNKNOWN, not SINGLE RUN.
         let mut empty_side = rows[1].clone();

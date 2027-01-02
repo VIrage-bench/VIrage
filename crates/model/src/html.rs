@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use crate::analysis::STREAMING_BIT;
 use crate::collectors::{self, CollectorMetricSummary};
 use crate::report::{FrameSample, round};
-use crate::{series, settings};
+use crate::{exe_id, series, settings};
 
 const TEMPLATE: &str = include_str!("../assets/report_template.html");
 const DATA_MARKER: &str = "@@BENCHFLIGHT_DATA@@";
@@ -201,7 +201,7 @@ fn profile_of_folder(folder: &str, route: &str) -> Option<String> {
 /// name the user gave it (the profile in the series folder's name, else the
 /// run's label) and what the run recorded itself (the port's manifest or its
 /// executable, with version and commit), in parentheses when it adds something.
-fn port_text(d: &Value, folder: &str) -> Value {
+pub fn port_text(d: &Value, folder: &str) -> Value {
     let text = |ptr: &str| d.pointer(ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
     let label = text("/run/label");
@@ -684,6 +684,18 @@ pub fn render_checked(runs: &[ReportRun], sides: &[SideCheck], generated_utc: &s
             sum
         })
         .collect();
+    let exe_sides: Vec<exe_id::Side> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let behind = behind_aggregates(runs, name, i);
+            let port = behind.iter().find_map(|(_, d)| port_text(d, name).as_str().map(str::to_owned));
+            // One side alone has no letter on the page.
+            let label = if groups.len() == 1 { (*name).to_owned() } else { letter(i).to_string() };
+            exe_id::Side::new(&label, port, behind.iter().map(|(_, d)| *d))
+        })
+        .collect();
+    let exe = exe_id::check(&exe_sides);
     let groups_json: Vec<Value> = groups
         .iter()
         .enumerate()
@@ -693,6 +705,11 @@ pub fn render_checked(runs: &[ReportRun], sides: &[SideCheck], generated_utc: &s
             let check = sides.iter().find(|s| s.group == *name);
             json!({
                 "name": name,
+                "exe": {
+                    "text": exe.texts[i],
+                    "same_as": exe.same_as[i],
+                    "sha256": exe_sides[i].full(),
+                },
                 "series_checked": check.is_some(),
                 "problems": check.map_or(&[][..], |c| c.problems.as_slice()),
                 "summary": summaries[i],
@@ -725,6 +742,7 @@ pub fn render_checked(runs: &[ReportRun], sides: &[SideCheck], generated_utc: &s
         "generated": generated_utc,
         "hitch_ms": crate::stats::HITCH_THRESHOLDS_MS,
         "groups": groups_json,
+        "exe_notes": exe.warnings.iter().chain(&exe.notes).collect::<Vec<_>>(),
         "runs": runs_json,
         "definitions": definitions,
     });
@@ -1126,6 +1144,51 @@ mod tests {
         let d = data_of(&render(&[r], "2026-12-27T12:00:00Z").unwrap());
         assert_eq!(d["runs"][0]["port"], json!("Suspect"));
         for part in ["{ label: 'Port / build', cell:", "fit('rage \u{b7} ' + ports,", "text: 'Port: ' + ports"] {
+            assert!(TEMPLATE.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn the_report_names_the_port_exe_of_every_side() {
+        let mut runs = two_sides();
+        for r in &mut runs {
+            r.doc["run"]["label"] = json!("Legend");
+        }
+        let d = data_of(&render(&runs, "x").unwrap());
+        assert_eq!(d["groups"][0]["exe"], json!({ "text": "22222222", "same_as": null, "sha256": "2".repeat(64) }));
+        assert_eq!(d["groups"][1]["exe"]["same_as"], json!(0));
+        assert_eq!(d["exe_notes"], json!([]));
+
+        // The other side ran another file under the same name.
+        for r in &mut runs[3..] {
+            r.doc["integrity"]["port_binary_sha256"] = json!("3".repeat(64));
+        }
+        let d = data_of(&render(&runs, "x").unwrap());
+        assert_eq!(d["groups"][1]["exe"]["same_as"], Value::Null);
+        assert_eq!(d["exe_notes"], json!(["Legend was measured with different port .exe files (A: 22222222, B: 33333333)"]));
+
+        // The port was updated in the middle of a series.
+        runs[4].doc["integrity"]["port_binary_sha256"] = json!("4".repeat(64));
+        let d = data_of(&render(&runs, "x").unwrap());
+        assert_eq!(d["groups"][1]["exe"]["text"], json!("2 different files"));
+        assert!(d["exe_notes"][0].as_str().unwrap().starts_with("B: its runs were measured with 2 different port .exe files"));
+
+        let alone = data_of(&render(&runs[3..], "x").unwrap());
+        assert!(alone["exe_notes"][0].as_str().unwrap().starts_with("LarpCity-0.9: its runs"));
+
+        // A run that is not part of the average does not count.
+        runs[4].verified = Some(false);
+        let d = data_of(&render(&runs, "x").unwrap());
+        assert_eq!(d["groups"][1]["exe"]["text"], json!("33333333"));
+
+        // Runs of old versions have no hash.
+        for r in &mut runs {
+            r.doc.as_object_mut().unwrap().remove("integrity");
+        }
+        let d = data_of(&render(&runs, "x").unwrap());
+        assert_eq!(d["groups"][0]["exe"], json!({ "text": "not recorded", "same_as": null, "sha256": "" }));
+        assert_eq!(d["exe_notes"], json!([]));
+        for part in ["{ label: 'Port .exe file', small: true, cell:", "for (const x of DATA.exe_notes) warn(x);", "text: 'Port .exe: ' + exe.text"] {
             assert!(TEMPLATE.contains(part), "{part}");
         }
     }

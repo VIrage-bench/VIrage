@@ -866,6 +866,12 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
   function portOf(g) {
     return common(runsOf(g).filter(function (r) { return r.port; }), 'port', null, function (k) { return k + ' different ports'; });
   }
+  // The .exe the measured runs of a side used: its short id, never "same build"
+  // (some ports keep their code in DLLs).
+  function exeOf(g) {
+    const e = GROUPS[g].exe;
+    return { text: e.text + (e.same_as === null ? '' : ' · same as ' + LETTERS[e.same_as]), title: e.sha256 ? 'SHA-256 of the port .exe: ' + e.sha256 : null, cls: e.sha256 ? null : 'muted' };
+  }
   function reportedUpscaler(g) {
     return common(behind(g), 'port_upscaler', null, function () { return 'Varies within build'; });
   }
@@ -1215,6 +1221,8 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
       name.style.color = color(g);
       const info = el('td', null, name);
       if (portOf(g) && portOf(g) !== grp.name) info.append(el('div', { class: 'muted', text: grp.name }));
+      const exe = exeOf(g);
+      info.append(el('div', { class: 'muted', title: exe.title, text: 'Port .exe: ' + exe.text }));
       const res = sideRes(g);
       info.append(el('div', { class: res.cls, title: res.title, text: res.text + ' · ' + (reportedUpscaler(g) || 'Unconfirmed upscaler') }));
       const sv = grp.settings_vs_a || grp.settings;
@@ -1287,6 +1295,13 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
       if (g > 0) runsRow.append(el('td'));
     });
     body.append(runsRow);
+    const exeRow = el('tr', null, el('td', { text: 'Port .exe file', title: 'Short id of the .exe the measured runs used. A port can also keep its code in DLLs, so the same .exe is not proof of the same build.' }));
+    GROUPS.forEach(function (_, g) {
+      const exe = exeOf(g);
+      exeRow.append(el('td', { class: exe.cls, title: exe.title, text: exe.text }));
+      if (g > 0) exeRow.append(el('td'));
+    });
+    body.append(exeRow);
     const setRow = el('tr', null, el('td', { text: 'Game settings' }));
     GROUPS.forEach(function (grp, g) {
       setRow.append(settingsCell(grp.settings));
@@ -1337,6 +1352,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
       if (grp.compare) for (const x of grp.compare.notes) warn(x);
       if (grp.settings_vs_a) for (const x of grp.settings_vs_a.notes) warn(x);
     });
+    for (const x of DATA.exe_notes) warn(x);
     const diff = document.getElementById('settings-diff');
     diff.replaceChildren();
     GROUPS.forEach(function (grp, g) {
@@ -1999,6 +2015,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 1
     p.line(x0, y + 0.5, x1, y + 0.5, grid, 1);
     const rows = [
       { label: 'Port / build', cell: function (grp, g) { const v = portOf(g); return { text: v || 'not recorded', cls: v ? null : 'muted' }; } },
+      { label: 'Port .exe file', small: true, cell: function (_, g) { return exeOf(g); } },
       { label: 'Port-reported upscaler', small: true, cell: function (_, g) {
           return { text: reportedUpscaler(g) || 'Unconfirmed', cls: portWarning() ? 'muted' : null };
         },
