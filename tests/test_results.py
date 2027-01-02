@@ -261,3 +261,197 @@ def test_exit_codes_match_the_documentation():
     assert record.exit_code({"status": "complete"}) == 0
     assert record.exit_code({"status": "contaminated"}) == 3
     assert record.exit_code({"status": "cancelled"}) == 4
+
+
+def sample_at(seconds, overloaded=False, cpu=None, gpu=None, unclear=False):
+    entry = {"qpc_ns": int(seconds * 1_000_000_000), "overloaded": overloaded}
+    if cpu is not None:
+        entry["background_cpu_percent"] = cpu
+    if gpu is not None:
+        entry["background_gpu_busiest_engine_percent"] = gpu
+    if unclear:
+        entry["unclear"] = True
+    return entry
+
+
+def test_default_overload_limit_contaminates_on_single_sample(tmp_path):
+    second = 1_000_000_000
+    write_document(tmp_path / record.SESSION_DIR / "run_01.json", 0, 10 * second)
+    report = passes(1)
+    report["limits"] = {"max_overload_seconds": 0}
+    samples = [
+        sample_at(1, cpu=4.0, gpu=2.0),
+        sample_at(2, overloaded=True, cpu=25.0, gpu=5.0),
+        sample_at(3, cpu=3.0, gpu=6.0),
+    ]
+    record.read_documents(tmp_path, report, samples)
+    entry = report["passes"][0]
+    assert entry["status"] == "contaminated"
+    assert entry["background_load"] == {
+        "overloaded_samples": 1,
+        "longest_overload_seconds": 1.0,
+        "peak_background_cpu_percent": 25.0,
+        "peak_background_gpu_engine_percent": 6.0,
+    }
+
+
+def test_sustained_overload_window_allows_brief_spike_and_flags_sustained(tmp_path):
+    second = 1_000_000_000
+    write_document(tmp_path / record.SESSION_DIR / "run_01.json", 0, 10 * second)
+
+    # Brief 2s spike stays complete under a 5s sustained limit.
+    brief_report = passes(1)
+    brief_report["limits"] = {"max_overload_seconds": 5}
+    brief_samples = [
+        sample_at(0, cpu=5.0, gpu=3.0),
+        sample_at(1, overloaded=True, cpu=30.0, gpu=12.0),
+        sample_at(2, overloaded=True, cpu=22.0, gpu=18.0),
+        sample_at(3, cpu=4.0, gpu=25.0),
+    ]
+    record.read_documents(tmp_path, brief_report, brief_samples)
+    brief = brief_report["passes"][0]
+    assert brief["status"] == "complete"
+    assert brief["background_load"] == {
+        "overloaded_samples": 2,
+        "longest_overload_seconds": 2.0,
+        "peak_background_cpu_percent": 30.0,
+        "peak_background_gpu_engine_percent": 25.0,
+    }
+
+    # Sustained 5s streak contaminates under the same 5s limit.
+    sustained_report = passes(1)
+    sustained_report["limits"] = {"max_overload_seconds": 5}
+    sustained_samples = [
+        sample_at(0, cpu=4.0, gpu=1.0),
+        sample_at(1, overloaded=True, cpu=18.0, gpu=4.0),
+        sample_at(2, overloaded=True, cpu=20.0, gpu=5.0),
+        sample_at(3, overloaded=True, cpu=22.0, gpu=6.0),
+        sample_at(4, overloaded=True, cpu=24.0, gpu=7.0),
+        sample_at(5, overloaded=True, cpu=26.0, gpu=8.0),
+        sample_at(6, cpu=3.0, gpu=2.0),
+    ]
+    record.read_documents(tmp_path, sustained_report, sustained_samples)
+    sustained = sustained_report["passes"][0]
+    assert sustained["status"] == "contaminated"
+    assert sustained["background_load"] == {
+        "overloaded_samples": 5,
+        "longest_overload_seconds": 5.0,
+        "peak_background_cpu_percent": 26.0,
+        "peak_background_gpu_engine_percent": 8.0,
+    }
+
+
+def test_separate_overload_spikes_do_not_sum(tmp_path):
+    second = 1_000_000_000
+    write_document(tmp_path / record.SESSION_DIR / "run_01.json", 0, 10 * second)
+    report = passes(1)
+    report["limits"] = {"max_overload_seconds": 5}
+    # Two 2s spikes separated by a clean sample, plus a trailing 2s spike after an unclear sample.
+    samples = [
+        sample_at(1, overloaded=True, cpu=19.0, gpu=10.0),
+        sample_at(2, overloaded=True, cpu=21.0, gpu=11.0),
+        sample_at(3, cpu=5.0, gpu=2.0),
+        sample_at(4, overloaded=True, cpu=20.0, gpu=12.0),
+        sample_at(5, overloaded=True, cpu=23.0, gpu=13.0),
+        sample_at(6, overloaded=True, cpu=99.0, gpu=99.0, unclear=True),
+        sample_at(7, overloaded=True, cpu=24.0, gpu=14.0),
+        sample_at(8, overloaded=True, cpu=25.0, gpu=15.0),
+    ]
+    record.read_documents(tmp_path, report, samples)
+    entry = report["passes"][0]
+    assert entry["status"] == "complete"
+    assert entry["load_samples"] == {"usable": 7, "unclear": 1}
+    assert entry["background_load"] == {
+        "overloaded_samples": 6,
+        "longest_overload_seconds": 2.0,
+        "peak_background_cpu_percent": 25.0,
+        "peak_background_gpu_engine_percent": 15.0,
+    }
+
+
+def test_clean_pass_and_empty_usable_load_summary(tmp_path):
+    second = 1_000_000_000
+    write_document(tmp_path / record.SESSION_DIR / "run_01.json", 0, 10 * second)
+
+    clean_report = passes(1)
+    clean_samples = [
+        sample_at(1, cpu=2.5, gpu=0.0),
+        sample_at(2, cpu=7.5, gpu=4.0),
+        sample_at(3, cpu=3.0, gpu=1.5),
+    ]
+    record.read_documents(tmp_path, clean_report, clean_samples)
+    clean = clean_report["passes"][0]
+    assert clean["status"] == "complete"
+    assert clean["background_load"] == {
+        "overloaded_samples": 0,
+        "longest_overload_seconds": 0.0,
+        "peak_background_cpu_percent": 7.5,
+        "peak_background_gpu_engine_percent": 4.0,
+    }
+
+    empty_report = passes(1)
+    record.read_documents(tmp_path, empty_report, [])
+    empty = empty_report["passes"][0]
+    assert empty["status"] == "complete"
+    assert empty["background_load"] == {
+        "overloaded_samples": 0,
+        "longest_overload_seconds": 0.0,
+        "peak_background_cpu_percent": None,
+        "peak_background_gpu_engine_percent": None,
+    }
+
+
+def test_summarize_background_load_sorts_out_of_order_and_handles_empty():
+    assert record.summarize_background_load([]) == {
+        "overloaded_samples": 0,
+        "longest_overload_seconds": 0.0,
+        "peak_background_cpu_percent": None,
+        "peak_background_gpu_engine_percent": None,
+    }
+    samples = [
+        sample_at(4, cpu=2.0, gpu=1.0),
+        sample_at(2, overloaded=True, cpu=18.0, gpu=5.0),
+        sample_at(1, overloaded=True, cpu=16.0, gpu=4.0),
+        sample_at(3, overloaded=True, cpu=20.0, gpu=6.0),
+    ]
+    assert record.summarize_background_load(samples) == {
+        "overloaded_samples": 3,
+        "longest_overload_seconds": 3.0,
+        "peak_background_cpu_percent": 20.0,
+        "peak_background_gpu_engine_percent": 6.0,
+    }
+
+
+def test_sampling_gap_breaks_overload_streak_without_inflating_duration(tmp_path):
+    second = 1_000_000_000
+    write_document(tmp_path / record.SESSION_DIR / "run_01.json", 0, 10 * second)
+    report = passes(1)
+    report["limits"] = {"max_overload_seconds": 5}
+    samples = [
+        sample_at(1, overloaded=True, cpu=25.0, gpu=10.0),
+        sample_at(7, overloaded=True, cpu=22.0, gpu=8.0),
+    ]
+    record.read_documents(tmp_path, report, samples)
+    entry = report["passes"][0]
+    assert entry["status"] == "complete"
+    assert entry["background_load"] == {
+        "overloaded_samples": 2,
+        "longest_overload_seconds": 1.0,
+        "peak_background_cpu_percent": 25.0,
+        "peak_background_gpu_engine_percent": 10.0,
+    }
+
+
+def test_trailing_overload_sample_clamped_to_pass_end(tmp_path):
+    second = 1_000_000_000
+    write_document(tmp_path / record.SESSION_DIR / "run_01.json", 0, 10 * second)
+    report = passes(1)
+    report["limits"] = {"max_overload_seconds": 1}
+    samples = [sample_at(9.8, overloaded=True, cpu=30.0, gpu=12.0)]
+    record.read_documents(tmp_path, report, samples)
+    entry = report["passes"][0]
+    assert entry["status"] == "complete"
+    assert entry["background_load"]["overloaded_samples"] == 1
+    assert entry["background_load"]["longest_overload_seconds"] == pytest.approx(0.2)
+    assert entry["background_load"]["peak_background_cpu_percent"] == 30.0
+    assert entry["background_load"]["peak_background_gpu_engine_percent"] == 12.0

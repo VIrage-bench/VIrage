@@ -646,6 +646,70 @@ def document_pass(document):
     return None
 
 
+def summarize_background_load(usable, timeline=None, end_qpc_ns=None):
+    """Summarize usable background-load samples inside one pass window.
+
+    Samples in `timeline` (defaulting to `usable`) are sorted by `qpc_ns`. Each
+    sample covers `next.qpc_ns - sample.qpc_ns` when that gap is within
+    `max_gap_ns` (2 × `LoadMonitor.INTERVAL_MS`, 2 s). A larger gap credits one
+    interval (clamped to `end_qpc_ns` when provided) and breaks the streak so a
+    monitor restart or stall does not inflate overload duration. The final
+    sample covers `LoadMonitor.INTERVAL_MS` (1 s), clamped to `end_qpc_ns` when
+    provided. Contiguous usable overloaded samples form a streak; a clean or
+    `unclear` sample resets the streak. Counts and peak percentages come from
+    `usable` samples only.
+    """
+    overloaded_samples = sum(1 for sample in usable if sample.get("overloaded"))
+    cpu_values = [
+        sample["background_cpu_percent"]
+        for sample in usable
+        if sample.get("background_cpu_percent") is not None
+    ]
+    gpu_values = [
+        sample["background_gpu_busiest_engine_percent"]
+        for sample in usable
+        if sample.get("background_gpu_busiest_engine_percent") is not None
+    ]
+    ordered = sorted(
+        timeline if timeline is not None else usable,
+        key=lambda sample: sample["qpc_ns"],
+    )
+    default_step_ns = LoadMonitor.INTERVAL_MS * 1_000_000
+    max_gap_ns = 2 * default_step_ns
+    streak_ns = 0
+    longest_ns = 0
+    for index, sample in enumerate(ordered):
+        if sample.get("unclear") or not sample.get("overloaded"):
+            streak_ns = 0
+            continue
+        if index + 1 < len(ordered):
+            gap_ns = max(0, ordered[index + 1]["qpc_ns"] - sample["qpc_ns"])
+            if gap_ns > max_gap_ns:
+                step_ns = (
+                    default_step_ns
+                    if end_qpc_ns is None
+                    else min(default_step_ns, max(0, end_qpc_ns - sample["qpc_ns"]))
+                )
+                longest_ns = max(longest_ns, streak_ns + step_ns)
+                streak_ns = 0
+                continue
+            step_ns = gap_ns
+        else:
+            step_ns = (
+                default_step_ns
+                if end_qpc_ns is None
+                else min(default_step_ns, max(0, end_qpc_ns - sample["qpc_ns"]))
+            )
+        streak_ns += step_ns
+        longest_ns = max(longest_ns, streak_ns)
+    return {
+        "overloaded_samples": overloaded_samples,
+        "longest_overload_seconds": longest_ns / 1_000_000_000,
+        "peak_background_cpu_percent": max(cpu_values) if cpu_values else None,
+        "peak_background_gpu_engine_percent": max(gpu_values) if gpu_values else None,
+    }
+
+
 def read_documents(run, report, samples):
     """Fill each pass of `report` from its run document: window, summary and status. A pass
     with background load in its window, or with too few samples to tell, is contaminated;
@@ -681,8 +745,14 @@ def read_documents(run, report, samples):
         within = [sample for sample in samples if begin <= sample["qpc_ns"] < end]
         usable = [sample for sample in within if not sample.get("unclear")]
         unclear = len(within) - len(usable)
+        load_summary = summarize_background_load(usable, within, end_qpc_ns=end)
         entry["load_samples"] = {"usable": len(usable), "unclear": unclear}
-        disturbed = any(sample.get("overloaded") for sample in usable)
+        entry["background_load"] = load_summary
+        max_overload = report.get("limits", {}).get("max_overload_seconds") or 0
+        if max_overload > 0:
+            disturbed = load_summary["longest_overload_seconds"] >= max_overload
+        else:
+            disturbed = any(sample.get("overloaded") for sample in usable)
         entry["status"] = "contaminated" if disturbed or unclear > len(usable) else "complete"
         if unclear > len(usable):
             report.setdefault(
@@ -984,6 +1054,7 @@ def record(args, passes):
         "limits": {
             "background_cpu_percent": args.max_background_cpu,
             "background_gpu_engine_percent": args.max_background_gpu,
+            "max_overload_seconds": args.max_overload_seconds,
         },
         "frame_source": "VIrage DLL: native engine frames at camManager::CommitRenderedFrame, "
         "frame generation excluded; see each pass's run document",
@@ -1402,6 +1473,13 @@ def main():
         default=20,
         help="Highest busiest-GPU-engine %% from other programs before and during the run",
     )
+    parser.add_argument(
+        "--max-overload-seconds",
+        type=float,
+        default=0,
+        help="Longest contiguous overloaded-sample window in seconds allowed during a pass; "
+        "0 (default) marks a pass contaminated on any single overloaded sample",
+    )
     args = parser.parse_args()
     if args.track is None:
         parser.error("the following arguments are required: --track")
@@ -1411,6 +1489,8 @@ def main():
         parser.error("Timeouts must be positive")
     if not all(0 <= value <= 100 for value in (args.max_background_cpu, args.max_background_gpu)):
         parser.error("Load limits must be percentages in [0, 100]")
+    if not math.isfinite(args.max_overload_seconds) or args.max_overload_seconds < 0:
+        parser.error("--max-overload-seconds must be a finite number >= 0")
     track = Path(args.track)
     if track.name == args.track and not track.suffix:
         track = TRACKS / f"{args.track}.toml"

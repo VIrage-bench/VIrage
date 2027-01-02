@@ -247,6 +247,26 @@ def test_background_load_contaminates_the_run(launch, monkeypatch):
     monkeypatch.setattr(FakeMonitor, "overloaded", True)
     code, report = launch("loaded")
     assert (code, report["status"]) == (3, "contaminated"), report.get("reason")
+    assert report["limits"]["max_overload_seconds"] == 0
+
+
+def test_max_overload_seconds_recorded_and_sustained_window_applied(launch, monkeypatch):
+    monkeypatch.setattr(FakeMonitor, "overloaded", True)
+    code, report = launch("loaded", "--max-overload-seconds", "5")
+    assert (code, report["status"]) == (0, "complete"), report.get("reason")
+    assert report["limits"]["max_overload_seconds"] == 5
+    # fake_port sleeps during pass 1 only (pass 2's window starts 9 s ahead).
+    assert any(entry["background_load"]["overloaded_samples"] >= 1 for entry in report["passes"])
+    assert all(
+        entry["background_load"]["longest_overload_seconds"] < 5 for entry in report["passes"]
+    )
+
+
+@pytest.mark.parametrize("value", ["-1", "-0.5", "nan", "inf", "-inf"])
+def test_invalid_max_overload_seconds_rejected(launch, value):
+    with pytest.raises(SystemExit) as stopped:
+        launch("complete", "--max-overload-seconds", value)
+    assert stopped.value.code == 2
 
 
 @pytest.mark.parametrize(
