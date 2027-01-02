@@ -1588,7 +1588,11 @@ fn setup(
     info!("host {host_name}, sha256 {port_sha256}");
     let settings = Reader::new(check);
     match &settings {
-        Ok(_) => info!("settings reader on: all {} settings sites match", title::settings::SITES.len()),
+        Ok(_) => {
+            let changed = check.settings_sites.iter().filter(|s| s.state == image::SiteState::ChangedByPort).count();
+            let known = if changed > 0 { format!(" ({changed} changed by the port as known)") } else { String::new() };
+            info!("settings reader on: all {} settings sites match{known}", title::settings::SITES.len());
+        }
         Err(e) => warn!("{e}: every run records its settings as unavailable"),
     }
     if check.startup_ready() {

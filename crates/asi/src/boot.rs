@@ -695,7 +695,7 @@ pub fn verify_and_apply(
     stop: &AtomicBool,
     patcher: Option<&dyn BootPatcher>,
 ) -> Result<PreparedTitle, String> {
-    let check = image::verify_build(m, image);
+    let check = image::verify_build_in_port(m, image, &crate::title::settings::PORT_PATCHES);
     if !check.verified() {
         return Err(format!("build check failed: {}", check.problems().join("; ")));
     }
