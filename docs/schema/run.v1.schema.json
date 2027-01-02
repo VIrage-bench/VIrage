@@ -965,10 +965,16 @@
     },
     "dxgi_present_pacing": {
       "type": "object",
-      "description": "Consecutive DXGI Present start gaps on the unique busiest swap chain, including generated presents. Divide interval_ticks by run.qpc_hz for seconds.",
+      "description": "DXGI Present start gaps on the unique busiest swap chain, including generated presents and both edges of the measured window.",
       "required": ["interval_ticks", "p99_ms", "worst_ms", "gaps_over_50_ms", "gaps_over_100_ms"],
       "properties": {
-        "interval_ticks": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 0}},
+        "interval_ticks": {
+          "description": "For N Presents in (start, end], N + 1 gaps from start through each Present to end. Their sum equals run.capture_end_qpc_ticks minus run.capture_start_qpc_ticks. Divide each by run.qpc_hz for seconds.",
+          "type": "array",
+          "minItems": 2,
+          "prefixItems": [{"type": "integer", "minimum": 1}],
+          "items": {"type": "integer", "minimum": 0}
+        },
         "p99_ms": {"type": "number", "minimum": 0},
         "worst_ms": {"type": "number", "minimum": 0},
         "gaps_over_50_ms": {"type": "integer", "minimum": 0},

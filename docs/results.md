@@ -59,16 +59,25 @@ Exclude runs with `diagnostic: true` from performance comparisons.
 
 ## DXGI Present pacing
 
-The optional `dxgi_present_pacing` field measures time between DXGI Present
-starts on the unique busiest swap chain. Both calls must fall in the
-frame-generation check's `(start, end]` window. Each entry in `interval_ticks`
-is in QPC ticks at `run.qpc_hz`. The verifier checks the interval count,
-total span, p99, worst gap and counts strictly above 50 and 100 ms.
+The optional `dxgi_present_pacing` field covers the entire measured window.
+It uses DXGI Present starts on the unique busiest swap chain in the
+frame-generation check's `(start, end]` window. For N Presents, `interval_ticks`
+contains N + 1 gaps in order, in QPC ticks at `run.qpc_hz`. The first gap
+runs from the window start to the first Present, followed by the gaps
+between successive Presents and the gap from the last Present to the window
+end. The first gap is positive. The final gap is zero if a Present lands
+exactly at the end.
+
+The verifier checks the gap count and that the ticks sum to
+`run.capture_end_qpc_ticks - run.capture_start_qpc_ticks`. It recomputes p99,
+the worst gap and counts strictly above 50 and 100 ms using all gaps.
+For example, if Presents stop halfway through a 60-second run, the final
+30 seconds count as one gap above both thresholds.
 
 Generated presents are included. These are call times. They cannot establish
 when a picture reached the screen and do not enter the native score. Missing
-ETW access, loss, timeout, an ambiguous chain or insufficient timestamps leave
-this section absent. Older reports remain valid.
+ETW access, loss, timeout, an ambiguous chain or no Presents leave this
+section absent. Reports without this field remain valid.
 
 ## Time windows and large integers
 

@@ -624,7 +624,7 @@ pub struct RunReport {
     pub telemetry: Telemetry,
     /// Pictures presented per title frame (frame-generation check).
     pub frame_generation: FrameGenCheck,
-    /// Relative QPC gaps on the busiest swap chain, empty if unavailable.
+    /// QPC gaps including both window edges on the busiest swap chain, empty if unavailable.
     pub present_interval_ticks: Vec<u64>,
     /// Load of every other process during the run (numbers only).
     pub background: Option<BackgroundLoad>,
@@ -1334,7 +1334,7 @@ impl RunReport {
         t += &format!("Frame generation: {}\n", self.frame_generation.describe());
         if let Some(p) = self.present_pacing() {
             t += &format!(
-                "DXGI Present start gaps (includes generated presents)  p99 {} ms, worst {} ms, >50 ms {}, >100 ms {}\n",
+                "DXGI Present start gaps (includes window edges and generated presents)  p99 {} ms, worst {} ms, >50 ms {}, >100 ms {}\n",
                 p["p99_ms"], p["worst_ms"], p["gaps_over_50_ms"], p["gaps_over_100_ms"]
             );
         }
@@ -2496,7 +2496,8 @@ pub(crate) mod tests {
         let mut rep = sample_report(1, 60.0, true);
         rep.qpc_window = Some(QpcWindow { qpc_hz: 1000, start_ticks: 0, end_ticks: 60_000 });
         rep.frame_generation = FrameGenCheck::measured(3600, 1, 3600);
-        rep.present_interval_ticks = vec![16; 3599];
+        rep.present_interval_ticks = [17, 16, 17].repeat(1200);
+        rep.present_interval_ticks.push(0);
         let doc = rep.to_json(&Config::default());
         let mut emitted: Vec<&String> = doc.as_object().unwrap().keys().collect();
         let mut props: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();

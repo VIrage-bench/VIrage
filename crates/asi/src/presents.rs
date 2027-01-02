@@ -138,7 +138,7 @@ pub struct WindowCount {
     /// Events and buffers the ETW session itself lost (consumer too slow;
     /// 0 normally). Any loss makes the count incomplete.
     pub lost: u64,
-    /// Gaps between consecutive Present starts on a unique busiest chain.
+    /// QPC gaps from the window start through the busiest chain's Presents to the window end.
     pub interval_ticks: Vec<u64>,
 }
 
@@ -531,12 +531,15 @@ pub fn count_window(presents: &[(i64, u64)], start: i64, end: i64, dropped: u64)
     if let Some(&(key, _)) = busiest.next()
         && busiest.next().is_none()
         && key != 0
-        && presented >= 2
         && dropped == 0
     {
-        let mut times: Vec<_> = presents.iter()
-            .filter_map(|&(t, k)| (k == key && t > start && t <= end).then_some(t)).collect();
-        times.sort_unstable();
+        // Include both edges even when the last Present is exactly at end.
+        // Neither boundary adds a Present to the frame-generation count.
+        let mut times = Vec::with_capacity(presented as usize + 2);
+        times.push(start);
+        times.extend(presents.iter().filter_map(|&(t, k)| (k == key && t > start && t <= end).then_some(t)));
+        times[1..].sort_unstable();
+        times.push(end);
         interval_ticks = times.windows(2).map(|w| w[1].abs_diff(w[0])).collect();
     }
     WindowCount {
@@ -568,16 +571,50 @@ impl Drop for PresentTrace {
 mod tests {
     use super::*;
 
+    // At 60 ticks per second each Present is one tick apart, except for
+    // the half of the 60-second window with no Presents at all.
+    fn check_half_window_freeze(frames: std::ops::Range<i64>) {
+        use virage_model::framegen::FrameGenCheck;
+        use virage_model::report::{QpcWindow, RunReport};
+
+        let events: Vec<_> = frames.map(|t| (t, 1)).collect();
+        let count = count_window(&events, 0, 3600, 0);
+        assert_eq!(count.presented, 1800);
+        let report = RunReport {
+            qpc_window: Some(QpcWindow { qpc_hz: 60, start_ticks: 0, end_ticks: 3600 }),
+            frame_generation: FrameGenCheck::measured(count.presented, count.swap_chains, 3600),
+            present_interval_ticks: count.interval_ticks,
+            ..Default::default()
+        };
+        let doc = report.to_json(&Default::default());
+        let pacing = &doc["dxgi_present_pacing"];
+        assert_eq!(pacing["p99_ms"], 16.6667);
+        assert_eq!(pacing["worst_ms"], 30_000.0);
+        assert_eq!(pacing["gaps_over_50_ms"], 1);
+        assert_eq!(pacing["gaps_over_100_ms"], 1);
+    }
+
+    #[test]
+    fn pacing_counts_the_freeze_after_presents_stop() {
+        check_half_window_freeze(1..1801);
+    }
+
+    #[test]
+    fn pacing_counts_the_freeze_before_presents_start() {
+        check_half_window_freeze(1800..3600);
+    }
+
     #[test]
     fn pacing_uses_in_window_endpoints_on_one_unambiguous_chain() {
         let events = [(200, 1), (10, 1), (20, 1), (30, 2), (70, 1), (201, 1)];
         let c = count_window(&events, 10, 200, 0);
-        assert_eq!(c.interval_ticks, [50, 130]);
+        assert_eq!(c.interval_ticks, [10, 50, 130, 0]);
         assert_eq!(c.presented, 3);
         assert!(c.clone().finish(false).interval_ticks.is_empty());
         assert!(WindowCount { lost: 1, ..c }.finish(true).interval_ticks.is_empty());
         assert!(count_window(&events, 10, 200, 1).interval_ticks.is_empty());
-        assert!(count_window(&events, 10, 20, 0).interval_ticks.is_empty());
+        assert_eq!(count_window(&events, 10, 25, 0).interval_ticks, [10, 5]);
+        assert!(count_window(&events, 10, 19, 0).interval_ticks.is_empty());
         for v in [[(1, 0), (2, 0), (3, 0), (4, 0)], [(1, 1), (2, 1), (3, 2), (4, 2)]] {
             let count = count_window(&v, 0, 4, 0);
             assert!(count.presented >= 2 && count.interval_ticks.is_empty());
@@ -726,6 +763,8 @@ mod tests {
             );
             assert_eq!(trace.foreign_events(), 0, "only this process is traced");
             assert_eq!(c.presented, presented_by_chain, "{label}");
+            assert_eq!(c.interval_ticks.len() as u64, c.presented + 1, "{label}");
+            assert_eq!(c.interval_ticks.iter().sum::<u64>(), end.abs_diff(start), "{label}");
             assert_eq!(c.swap_chains, 1);
             assert_eq!((c.dropped, c.lost), (0, 0), "{label}");
             assert_eq!(est.detected, per_frame > 1, "{label}");

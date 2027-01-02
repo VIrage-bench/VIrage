@@ -854,7 +854,8 @@ mod tests {
             rep.frame_generation = crate::framegen::FrameGenCheck::measured(3600 * fg, 1, 3600);
             if fg == 2 {
                 rep.qpc_window = Some(crate::report::QpcWindow { qpc_hz: 1000, start_ticks: 0, end_ticks: 60000 });
-                rep.present_interval_ticks = vec![8; 7199];
+                rep.present_interval_ticks = vec![8; 7200];
+                rep.present_interval_ticks.push(2400);
             }
             rep.background = cpu.map(|c| crate::background::tests::sample_load(c, Some(400.0)));
             ReportRun {
@@ -873,6 +874,9 @@ mod tests {
         assert_eq!(r[1]["fg"], json!("FG:x2"));
         assert!(r[0]["present_pacing"].is_null());
         assert_eq!(r[1]["present_pacing"]["p99_ms"], 8.0);
+        assert_eq!(r[1]["present_pacing"]["worst_ms"], 2400.0);
+        assert_eq!(r[1]["present_pacing"]["over_50"], 1);
+        assert_eq!(r[1]["present_pacing"]["over_100"], 1);
         assert!(r[1]["present_pacing"].get("interval_ticks").is_none());
         assert_eq!(r[1]["clean"], json!("ELEVATED_BACKGROUND_LOAD"));
         assert!(r[1]["clean_text"].as_str().unwrap().starts_with("ELEVATED_BACKGROUND_LOAD ("), "{}", r[1]["clean_text"]);
