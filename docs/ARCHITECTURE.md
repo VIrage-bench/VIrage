@@ -233,7 +233,11 @@ acknowledgements and the worker. Its phases:
    ended after `warmup_s` + 60 s, and with `weather_not_applied` when the
    title does not know the requested weather.
 2. **Measuring.** One sample per engine frame, deduplicated by the title's
-   frame QPC stamp. Route time advances with frame time, except during
+   frame QPC stamp. A route with `ramp_s` (`city_60s`: 2 s) starts from
+   standing and reaches its full speed within that time, as a smoothstep;
+   these frames are measured like all others. Every other route flies at
+   full speed from the first frame. Route time advances with frame time,
+   except during
    streaming waits (`sys_pause` bit `0x02`), which freeze the route and are
    kept as frames. A user, menu or system pause, an engine stall, a
    streaming wait over `max_streaming_pause_ms` (or any wait with

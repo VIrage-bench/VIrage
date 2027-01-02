@@ -38,7 +38,6 @@ fn failed(v: &verify::Verification) -> Vec<&'static str> {
 fn flight(route_text: &str, fly_s: f64) -> (Vec<FrameSample>, f64) {
     let r = FlightRoute::parse(route_text).unwrap();
     let sp = ArcSpline::build(&r.waypoints).unwrap();
-    let v = r.speed_mps(sp.total_len());
     let (mut t, mut route_t, mut i, mut out) = (0.0f64, 0.0f64, 0u64, Vec::new());
     let stop = fly_s.min(r.duration_s);
     while route_t < stop {
@@ -49,7 +48,7 @@ fn flight(route_text: &str, fly_s: f64) -> (Vec<FrameSample>, f64) {
             route_t += dt / 1000.0;
         }
         t += dt;
-        let s = (v * route_t.min(r.duration_s)).min(sp.total_len());
+        let s = r.distance_m(route_t, sp.total_len()).min(sp.total_len());
         out.push(FrameSample {
             elapsed_ms: t,
             dt_ms: dt,

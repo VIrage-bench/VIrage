@@ -389,6 +389,8 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
         doc["route_time_s"].as_f64().unwrap_or(f64::NAN),
         rt["duration_s"].as_f64().unwrap_or(f64::NAN),
         rt["length_m"].as_f64().unwrap_or(f64::NAN),
+        // Absent: the route starts at full speed.
+        rt["ramp_s"].as_f64().unwrap_or(0.0),
     );
     v.add(
         "flown_m",
@@ -705,8 +707,7 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
                         format!("max off-route {worst:.3} m, backward steps {backwards}"),
                     );
                     let route_time = doc["route_time_s"].as_f64().unwrap_or(0.0);
-                    let expected = (r.speed_mps(sp.total_len()) * route_time.min(r.duration_s))
-                        .min(sp.total_len());
+                    let expected = r.distance_m(route_time, sp.total_len()).min(sp.total_len());
                     if valid {
                         let reached = (s_prev - expected).abs() <= 1.0;
                         v.add("route_complete", reached && route_time + 1e-6 >= r.duration_s,
@@ -751,7 +752,7 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
 fn check_route_members(v: &mut Verification, doc: &Value, r: &FlightRoute, length_m: f64) {
     let want = RouteInfo::of_route(r, length_m).to_json();
     let route = &doc["route"];
-    let mut bad: Vec<String> = ["name", "mode", "warmup_s", "duration_s", "speed_kmh", "length_m", "waypoints"]
+    let mut bad: Vec<String> = ["name", "mode", "warmup_s", "duration_s", "speed_kmh", "ramp_s", "length_m", "waypoints"]
         .iter()
         .filter(|k| !json_close(&want[**k], &route[**k]))
         .map(|k| format!("route.{k} is {} but the route file gives {}", route[*k], want[*k]))
@@ -1754,7 +1755,6 @@ pub(crate) mod tests {
         let r = FlightRoute::parse(text).unwrap();
         let sp = (!r.static_camera).then(|| ArcSpline::build(&r.waypoints).unwrap());
         let length_m = sp.as_ref().map_or(0.0, ArcSpline::total_len);
-        let v = r.speed_mps(length_m);
         let mut frames = Vec::new();
         let (mut t, mut route_t, mut i) = (0.0f64, 0.0f64, 0u64);
         while route_t < r.duration_s {
@@ -1767,7 +1767,7 @@ pub(crate) mod tests {
             t += dt;
             let pos = match &sp {
                 Some(sp) => {
-                    let s = (v * route_t.min(r.duration_s)).min(length_m);
+                    let s = r.distance_m(route_t, length_m).min(length_m);
                     sp.sample_pos(s)
                 }
                 None => r.waypoints[0],
@@ -1796,6 +1796,38 @@ pub(crate) mod tests {
         assert_eq!((rep.streaming.pauses, rep.streaming.frames), (1, 1), "from the CSV rows");
         let json = serde_json::to_string_pretty(&doc).unwrap();
         (json, csv.into_bytes(), text)
+    }
+
+    /// A run that jumped to full speed at once is not a run of the soft
+    /// start route, and a document cannot leave the ramp out.
+    #[test]
+    fn the_soft_start_of_city_60s_is_verified() {
+        let (json, csv, route) = honest_run(0);
+        let doc: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(doc["route"]["ramp_s"], json!(2.0));
+        assert_eq!(doc["flown_m"], json!(1638.9));
+        let failed = |json: &str, csv: &[u8]| -> Vec<&'static str> {
+            let v = verify_run(&RunInputs { json, csv: Some(csv), route: Some(route.as_bytes()), ..Default::default() });
+            v.failures().iter().map(|c| c.name).collect()
+        };
+        assert!(failed(&json, &csv).is_empty());
+        let mut without = doc.clone();
+        without["route"].as_object_mut().unwrap().remove("ramp_s");
+        let f = failed(&without.to_string(), &csv);
+        assert!(f.contains(&"route_members") && f.contains(&"flown_m"), "{f:?}");
+
+        // The frames of the same course without the ramp (same time steps).
+        let old = route.replace("ramp_s 2.0\n", "");
+        assert_ne!(old, route);
+        let r = FlightRoute::parse(&old).unwrap();
+        let sp = ArcSpline::build(&r.waypoints).unwrap();
+        let end = sp.sample_pos(r.distance_m(60.0, sp.total_len()));
+        let soft = FlightRoute::parse(route).unwrap();
+        let soft_end = sp.sample_pos(soft.distance_m(60.0, sp.total_len()));
+        assert!(end.dist(soft_end) > 20.0, "the verifier's 1 m tolerance tells them apart");
+        // Runs of the other routes carry no ramp member.
+        let (json, _, _) = honest_run(1);
+        assert!(serde_json::from_str::<Value>(&json).unwrap()["route"].get("ramp_s").is_none());
     }
 
     #[test]

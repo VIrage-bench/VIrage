@@ -990,7 +990,6 @@ pub(crate) mod tests {
         let spline = ArcSpline::build(&route.waypoints).unwrap();
         let c = Config::default();
         std::fs::write(dir.join("city_60s.flight"), text).unwrap();
-        let speed = route.speed_mps(spline.total_len());
         let mut docs = Vec::new();
         for index in 1..=2u32 {
             // Two real runs never have the same frame times.
@@ -1000,7 +999,7 @@ pub(crate) mod tests {
                 t += dt;
                 route_t += dt / 1000.0;
                 let pos = spline
-                    .sample_pos((speed * route_t.min(route.duration_s)).min(spline.total_len()));
+                    .sample_pos(route.distance_m(route_t, spline.total_len()).min(spline.total_len()));
                 frames.push(FrameSample {
                     elapsed_ms: t,
                     dt_ms: dt,

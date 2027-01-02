@@ -87,6 +87,7 @@ impl Plan {
             warmup_s: pass.warmup_s(),
             duration_s: pass.duration_s(),
             speed_kmh: 0.0,
+            ramp_s: 0.0,
             fov_deg: pass.fov_deg(),
             pitch_deg: 0.0,
             look_ahead_m: 1.0,
@@ -161,7 +162,7 @@ impl Plan {
         if let Some(pass) = &self.pass {
             return pass.sample(t_s);
         }
-        let s = t_s.clamp(0.0, self.route.duration_s) * self.speed_mps();
+        let s = self.route.distance_m(t_s, self.spline.total_len());
         Pose {
             pos: self.spline.sample_pos(s),
             forward: self
@@ -1770,6 +1771,30 @@ seconds,x,y,z,pitch_deg,yaw_deg
             max_off <= 3.0 && backward == 0,
             "stutter + snapshots must pass route_path: max_off={max_off:.3}m backward={backward}"
         );
+    }
+
+    /// The camera of a whole simulated `city_60s` run: it stands in the
+    /// warm-up, then speeds up over 2 s, and no frame jumps.
+    #[test]
+    fn city_60s_leaves_the_start_gently() {
+        let mut sim = Sim::new();
+        sim.frame(16.0, 0, false, 1);
+        sim.engine.start(plan(SHIPPED_ROUTES[0].1)).unwrap();
+        let r = sim.run_to_end(1000.0 / 60.0, 10_000);
+        assert!(r.valid(), "{:?} {:?}", r.invalid_reason, r.notes);
+        let start = plan(SHIPPED_ROUTES[0].1).pose(0.0).pos;
+        let full = 100.0 / 3.6 / 60.0; // metres a frame at 60 fps
+        let mut prev = start;
+        let steps: Vec<f32> = r.frames.iter().map(|f| {
+            let d = f.pos.dist(prev);
+            prev = f.pos;
+            d
+        }).collect();
+        assert!(steps[0] < 0.001, "first frame moved {} m", steps[0]);
+        assert!((steps[59] - full / 2.0).abs() < 0.01, "after 1 s: {}", steps[59]);
+        assert!(steps[121..].iter().all(|d| (d - full).abs() < 0.01), "full speed from 2 s on");
+        let jump = steps.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(jump < 0.01, "largest change between two frames: {jump} m");
     }
 
     #[test]

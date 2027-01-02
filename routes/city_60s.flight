@@ -4,7 +4,9 @@
 # Biscayne Blvd / US 3, under the North Hwy overpass, over the Vice River
 # drawbridge (~3.5 m above deck) into Brickell Avenue. Coordinates only.
 #
-# BenchFlight default route: 60 s at a constant 100 km/h (1,666.7 m).
+# VIrage default route: 60 s at 100 km/h. The camera stands still in the
+# warm-up and takes 2 s to reach full speed, so the city behind the start is
+# not streamed in all at once (1,638.9 m flown).
 # The local player follows 3 m behind the camera with collision disabled, so
 # streaming, simulation and rendering all see the same part of the city.
 name city_60s
@@ -12,6 +14,7 @@ mode player_flight
 warmup_s 10.0
 duration_s 60.0
 speed_kmh 100.0
+ramp_s 2.0
 fov 58.0
 pitch_deg -1.0
 look_ahead_m 25.0

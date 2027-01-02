@@ -325,7 +325,13 @@
           "type": "number"
         },
         "speed_kmh": {
-          "type": "number"
+          "type": "number",
+          "description": "full speed along the route"
+        },
+        "ramp_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "soft start: seconds from standing to speed_kmh at the start of the measurement, as a smoothstep; absent when the route starts at full speed"
         },
         "length_m": {
           "type": "number",
@@ -833,7 +839,7 @@
     "flown_m": {
       "type": "number",
       "minimum": 0,
-      "description": "metres of the route covered by the measurement: speed_kmh / 3.6 x min(route_time_s, duration_s), at most length_m, rounded to 0.1 m"
+      "description": "metres of the route covered by the measurement: speed_kmh / 3.6 x min(route_time_s, duration_s), less the metres a soft start costs (speed_kmh / 3.6 x route.ramp_s / 2 once it is over), at most length_m, rounded to 0.1 m"
     },
     "first_flight_in_process": {
       "type": "boolean",

@@ -358,7 +358,7 @@ impl PoseSource for FlightPass {
     }
 
     fn sample(&self, t_s: f64) -> Pose {
-        let s = t_s.clamp(0.0, self.route.duration_s) * self.speed_mps();
+        let s = self.route.distance_m(t_s, self.spline.total_len());
         Pose {
             pos: self.spline.sample_pos(s),
             forward: self
@@ -1090,7 +1090,6 @@ mod tests {
             assert_eq!(pass.disable_dof(), route.disable_dof);
             assert!(pass.checkpoints_s().is_empty());
 
-            let speed = route.speed_mps(spline.total_len());
             for t_s in [
                 -1.0,
                 0.0,
@@ -1102,7 +1101,7 @@ mod tests {
                 route.duration_s,
                 route.duration_s + 5.0,
             ] {
-                let s = t_s.clamp(0.0, route.duration_s) * speed;
+                let s = route.distance_m(t_s, spline.total_len());
                 let expected = Pose {
                     pos: spline.sample_pos(s),
                     forward: spline.sample_forward(s, route.look_ahead_m, route.pitch_deg),

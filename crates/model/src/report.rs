@@ -67,6 +67,8 @@ pub struct RouteInfo {
     pub warmup_s: f64,
     pub duration_s: f64,
     pub speed_kmh: f64,
+    /// Seconds from standing to `speed_kmh` at the start (0 = none).
+    pub ramp_s: f64,
     pub length_m: f64,
     pub waypoints: usize,
     pub time_of_day: Option<(u8, u8)>,
@@ -85,15 +87,17 @@ impl RouteInfo {
             warmup_s: r.warmup_s,
             duration_s: r.duration_s,
             speed_kmh: r.speed_mps(length_m) * 3.6,
+            ramp_s: r.ramp_s,
             length_m,
             waypoints: r.waypoints.len(),
             ..Self::default()
         }
     }
 
-    /// The `route` member of a run document.
+    /// The `route` member of a run document. `ramp_s` is only written for a
+    /// route that has one: documents of all other routes stay as they were.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "name": self.name,
             "file": self.file,
             "sha256": self.sha256,
@@ -106,7 +110,11 @@ impl RouteInfo {
             "time_of_day": self.time_of_day.map(|(h, m)| format!("{h:02}:{m:02}")),
             "weather": self.weather,
             "disable_dof": self.disable_dof,
-        })
+        });
+        if self.ramp_s > 0.0 {
+            v["ramp_s"] = json!(self.ramp_s);
+        }
+        v
     }
 }
 
@@ -900,8 +908,9 @@ fn cap_detects_both_reported_30_fps_runs_and_rejects_a_broader_tail() {
 }
 
 /// `flown_m` of a run document from its members (see [`RunReport::flown_m`]).
-pub fn flown_m(speed_kmh: f64, route_time_s: f64, duration_s: f64, length_m: f64) -> f64 {
-    round((speed_kmh / 3.6 * route_time_s.min(duration_s)).min(length_m).max(0.0), 1)
+pub fn flown_m(speed_kmh: f64, route_time_s: f64, duration_s: f64, length_m: f64, ramp_s: f64) -> f64 {
+    let flown = crate::route::distance_m(route_time_s.min(duration_s), speed_kmh / 3.6, ramp_s);
+    round(flown.min(length_m).max(0.0), 1)
 }
 
 /// How the frames were measured (constant for this VIrage version).
@@ -945,7 +954,7 @@ pub(crate) fn definitions_for(portwatch: bool) -> Value {
         "suspected_cold_cache": format!("True if a frame longer than {} ms without the streaming flag starts in the first {} ms of the measurement, or in the warm-up after its first {} ms (the teleport quarantine). Typical for the first run after a start (shader compilation): repeat the run.", analysis::COMPILE_SPIKE_MS, analysis::EARLY_WINDOW_MS, analysis::WARMUP_SETTLE_MS),
         "warmup": "Frames between the teleport to the route start and the start of the measurement. Excluded from every statistic.",
         "telemetry": format!("Sampled every {TELEMETRY_INTERVAL_S} s during the measurement (samples after the last measured frame are left out): DXGI IDXGIAdapter3::QueryVideoMemoryInfo of this process (local = vram_mb, non-local = shared_vram_mb), GetProcessMemoryInfo working set (process_ram_mb) and private commit (commit_mb). Every *_mb value is in MiB (2^20 bytes). *_peak_mb = maximum of the series; vram_budget_mb / shared_vram_budget_mb = the budget the driver gave at the last sample."),
-        "flown_m": "Metres of the route covered by the measurement: speed_kmh / 3.6 x min(route_time_s, duration_s), at most length_m, rounded to 0.1 m.",
+        "flown_m": "Metres of the route covered by the measurement: speed_kmh / 3.6 x min(route_time_s, duration_s), less the metres a soft start (route.ramp_s) costs, at most length_m, rounded to 0.1 m.",
         "first_flight_in_process": "True when no run was flown in this game process before this one: the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it).",
         "measurement_start_utc": "UTC wall time of the measurement's time origin (elapsed_ms = 0) with milliseconds, from a QueryPerformanceCounter / system time pair taken right after the run.",
         "capture_qpc_window": "Monotonic QueryPerformanceCounter measurement window under run.* (qpc_hz, capture_start_qpc_ticks, capture_end_qpc_ticks, capture_start_qpc_ns, capture_end_qpc_ns): external collectors align samples to the half-open interval [capture_start_qpc_ns, capture_end_qpc_ns). Nanoseconds are derived from ticks and qpc_hz in 128-bit integer arithmetic. null when not recorded.",
@@ -1026,6 +1035,7 @@ impl RunReport {
             round(self.route_time_s, 4),
             self.route.duration_s,
             round(self.route.length_m, 2),
+            self.route.ramp_s,
         )
     }
 
@@ -2138,6 +2148,7 @@ pub(crate) mod tests {
                 warmup_s: 10.0,
                 duration_s: 60.0,
                 speed_kmh: 100.0,
+                ramp_s: 2.0,
                 length_m: 1712.5,
                 waypoints: 17,
                 time_of_day: Some((15, 0)),
